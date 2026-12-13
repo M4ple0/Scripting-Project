@@ -66,6 +66,39 @@ RULES = [
         message="A URL contains a username and password.",
         recommendation="Keep credentials out of URLs; pass them separately from configuration.",
     ),
+    Rule(
+        id="SEC009", title="Cloud or SaaS API token / webhook secret", severity="critical", cwe="CWE-798",
+        languages=ANY,
+        pattern=(r"""\b(?:github_pat_[A-Za-z0-9_]{30,}|glpat-[A-Za-z0-9_\-]{20,}|"""
+                 r"""sk-proj-[A-Za-z0-9_\-]{20,}|sk-ant-[A-Za-z0-9_\-]{20,}|"""
+                 r"""SG\.[A-Za-z0-9_\-]{16,}\.[A-Za-z0-9_\-]{16,}|npm_[A-Za-z0-9]{30,}|"""
+                 r"""pypi-AgEI[A-Za-z0-9_\-]{20,}|"""
+                 r"""https://hooks\.slack\.com/services/T[A-Z0-9]+/B[A-Z0-9]+/[A-Za-z0-9]+|"""
+                 r"""https://(?:ptb\.|canary\.)?discord(?:app)?\.com/api/webhooks/\d+/[A-Za-z0-9_\-]+)"""),
+        message="This matches a live GitHub, GitLab, OpenAI, Anthropic, SendGrid, npm, PyPI, Slack, or Discord secret.",
+        recommendation="Revoke and rotate the credential immediately, then load it from a secrets manager or env var.",
+    ),
+    Rule(
+        id="SEC010", title="Hardcoded JWT token literal", severity="high", cwe="CWE-798", languages=ANY,
+        pattern=r"""["']eyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}["']""",
+        message="A signed JSON Web Token (JWT) appears to be embedded directly in source code.",
+        recommendation="Remove embedded tokens, revoke active sessions, and mint or fetch tokens at runtime.",
+    ),
+    Rule(
+        id="SEC011", title="Database connection string with password", severity="high", cwe="CWE-798",
+        languages=ANY,
+        pattern=r"""(?i)(?:Server|Data\s+Source|Host)\s*=[^;\n]+;\s*(?:[^;\n]*;\s*)*(?:Password|Pwd)\s*=\s*[^;\s"'}{<$]+""",
+        exclude=_PLACEHOLDER,
+        message="A database connection string contains an inline password.",
+        recommendation="Read connection strings from environment variables or managed identity/IAM authentication.",
+    ),
+    Rule(
+        id="SEC012", title="Cloud instance metadata endpoint reference", severity="medium", cwe="CWE-918",
+        languages=ANY,
+        pattern=r"""\b169\.254\.169\.254\b|metadata\.google\.internal\b|metadata\.azure\.com\b""",
+        message="Direct references to cloud metadata endpoints can expose instance credentials if abused or logged.",
+        recommendation="Use official cloud SDK credential providers (with IMDSv2) and block metadata IPs in SSRF filters.",
+    ),
 ]
 
 _ENTROPY_RULE = Rule(

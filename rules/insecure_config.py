@@ -60,6 +60,36 @@ RULES = [
         message="State-changing requests can be forged from other sites.",
         recommendation="Keep CSRF protection on and exempt only endpoints that use token authentication.",
     ),
+    Rule(
+        id="CFG009", title="Overly permissive umask or SUID/SGID permissions", severity="high", cwe="CWE-732",
+        languages=ANY,
+        pattern=r"""\bos\.umask\s*\(\s*0o?0+\s*\)|\bchmod\s*\(.*\b0?o?[2467][0-7]{3}\b|\bchmod\s+[ugoa]*\+[sx]""",
+        message="Setting umask(0) or SUID/SGID bits exposes newly created files or grants privilege escalation.",
+        recommendation="Use restrictive umasks (e.g. 0o077) and avoid SUID/SGID binaries.",
+    ),
+    Rule(
+        id="CFG010", title="Privileged container or root UID escalation", severity="high", cwe="CWE-250",
+        languages=ANY,
+        pattern=r"""(?i)\bprivileged\s*[:=]\s*true\b|--privileged\b|\bos\.setuid\s*\(\s*0\s*\)""",
+        message="Running containers in privileged mode or switching to UID 0 grants full host-level access.",
+        recommendation="Run workloads as a non-root user and drop unnecessary Linux capabilities.",
+    ),
+    Rule(
+        id="CFG011", title="Debug/actuator/GraphiQL endpoint exposed", severity="medium", cwe="CWE-215",
+        languages=ANY,
+        pattern=(r"""(?i)\bgraphiql\s*[:=]\s*true\b|\bintrospection\s*:\s*true\b"""
+                 r"""|management\.endpoints\.web\.exposure\.include\s*=\s*\*"""
+                 r"""|\bPROPAGATE_EXCEPTIONS["']?\s*[:=]\s*True"""),
+        message="Exposing interactive introspection, actuator, or detailed exception endpoints leaks internal schema and state.",
+        recommendation="Disable debug/introspection consoles in production and restrict management endpoints.",
+    ),
+    Rule(
+        id="CFG012", title="Unsafe dynamic linker or import path override", severity="medium", cwe="CWE-426",
+        languages=ANY,
+        pattern=r"""\b(?:LD_PRELOAD|LD_LIBRARY_PATH|DYLD_INSERT_LIBRARIES)\b.*(?:request|req\.|input\(|argv|\$_(?:GET|POST))""",
+        message="Allowing untrusted input into dynamic loader variables enables arbitrary library hijacking.",
+        recommendation="Never populate dynamic loader environment variables from user input.",
+    ),
 ]
 
 

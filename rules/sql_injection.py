@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from core.models import CodeInput, Finding
 
-from .base import ANY, JS, PHP, PY, Rule, run_rules
+from .base import ANY, GO, JAVA, JS, PHP, PY, RUBY, Rule, run_rules
 
 NAME = "sql_injection"
 DESCRIPTION = "SQL statements assembled with concatenation, formatting or f-strings"
@@ -40,6 +40,28 @@ RULES = [
         pattern=r"""\.(?:query|execute|raw)\s*\(\s*(?:`[^`]*\$\{|["'][^"']*["']\s*\+)""",
         message="A database call receives a string built from variables.",
         recommendation="Use placeholders ($1 or ?) and pass the values as the second argument.",
+    ),
+    Rule(
+        id="SQL005", title="Java SQL statement built by concatenation", severity="high",
+        cwe="CWE-89", languages=JAVA,
+        pattern=r"""\.(?:executeQuery|executeUpdate|execute|prepareStatement)\s*\(\s*["'][^"']*["']\s*\+""",
+        message="A JDBC query is assembled by concatenating strings, enabling SQL injection.",
+        recommendation="Use PreparedStatement with ? placeholders and setString()/setInt() bindings.",
+    ),
+    Rule(
+        id="SQL006", title="Go SQL query built dynamically", severity="high",
+        cwe="CWE-89", languages=GO,
+        pattern=r"""\.(?:Query|QueryRow|Exec)(?:Context)?\s*\(\s*(?:fmt\.Sprintf\s*\(|["'][^"']*["']\s*\+)""",
+        message="A Go database/sql call receives a dynamically formatted or concatenated SQL string.",
+        recommendation="Use query placeholders ($1 or ?) and pass arguments separately to Query/Exec.",
+    ),
+    Rule(
+        id="SQL007", title="ORM raw SQL with dynamic interpolation", severity="high",
+        cwe="CWE-89", languages=PY + RUBY,
+        pattern=(r"""\b(?:text|RawSQL)\s*\(\s*(?:f["']|["'][^"']*["']\s*(?:\+|%|\.format\s*\())"""
+                 r"""|\.extra\s*\(\s*(?:where|select)\s*=|\.(?:where|find_by_sql|order)\s*\(\s*"[^"]*#\{"""),
+        message="Raw ORM SQL helper receives interpolated or concatenated text instead of bound parameters.",
+        recommendation="Use ORM filter methods or bind named parameters (e.g. text('... :id').bindparams(id=val)).",
     ),
 ]
 

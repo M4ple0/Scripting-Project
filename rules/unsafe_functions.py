@@ -109,6 +109,37 @@ RULES = [
         message="Building a template from user text allows server-side template injection and XSS.",
         recommendation="Keep the template constant and pass user data as variables, e.g. render_template().",
     ),
+    Rule(
+        id="UNS016", title="Unsafe Python deserialisation (shelve / jsonpickle / torch.load)", severity="high",
+        cwe="CWE-502", languages=PY,
+        pattern=(r"""\b(?:shelve\.open|jsonpickle\.decode|cloudpickle\.loads?|joblib\.load)\s*\("""
+                 r"""|\btorch\.load\s*\((?!.*weights_only\s*=\s*True)"""),
+        message="These loaders rely on pickle under the hood and can execute arbitrary code when loading untrusted files.",
+        recommendation="Use JSON/safetensors or pass weights_only=True to torch.load().",
+    ),
+    Rule(
+        id="UNS017", title="setTimeout()/setInterval() with string code argument", severity="high",
+        cwe="CWE-95", languages=JS,
+        pattern=r"""\bset(?:Timeout|Interval)\s*\(\s*(?:`[^`]*\$\{|["'][^"']*["']\s*\+)""",
+        message="Passing a dynamically built string to setTimeout/setInterval evaluates it like eval().",
+        recommendation="Pass a function callback instead of a string.",
+    ),
+    Rule(
+        id="UNS018", title="PHP dangerous dynamic code execution (assert / create_function / preg_replace /e)",
+        severity="critical", cwe="CWE-95", languages=PHP,
+        pattern=(r"""(?<![\w>$:])create_function\s*\("""
+                 r"""|\bpreg_replace\s*\(\s*["'][^"']*/[imsxuADU]*e[imsxuADU]*["']"""
+                 r"""|(?<![\w>$:])assert\s*\(\s*\$"""),
+        message="These PHP constructs evaluate strings as arbitrary PHP code.",
+        recommendation="Replace with closures, preg_replace_callback(), and explicit validation checks.",
+    ),
+    Rule(
+        id="UNS019", title="Node.js vm module code execution", severity="high", cwe="CWE-94",
+        languages=JS,
+        pattern=r"""\bvm\.(?:runInNewContext|runInThisContext|runInContext|compileFunction)\s*\(""",
+        message="The Node.js vm module is not a security sandbox and untrusted code can escape to the host.",
+        recommendation="Do not run untrusted code with vm; use an isolated process/container or a safe expression parser.",
+    ),
 ]
 
 

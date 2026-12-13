@@ -12,6 +12,10 @@ PY = ("python",)
 JS = ("javascript",)
 C = ("c", "cpp")
 PHP = ("php",)
+JAVA = ("java",)
+GO = ("go",)
+RUBY = ("ruby",)
+SHELL = ("shell",)
 ANY = ("*",)
 
 # Comment markers per language, used to skip lines that are only comments.
