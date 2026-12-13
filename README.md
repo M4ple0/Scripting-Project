@@ -146,7 +146,7 @@ their historical behaviour (warnings + report + exit `0`).
 
 File-scope notes: during directory walks only files with supported extensions
 (`.py`, `.js`/`.jsx`/`.mjs`, `.ts`/`.tsx`, `.c`/`.h`, `.cpp`/`.cc`/`.cxx`/`.hpp`,
-`.php`, `.java`, `.go`, `.rb`, `.sh`) are scanned; files with other extensions
+`.php`, `.java`, `.go`, `.rb`, `.sh`, `.rs`) are scanned; files with other extensions
 are intentionally ignored (no warning, and on their own they do not mark the
 scan incomplete), except dangling symlinks, which warn and mark the scan
 incomplete regardless of extension. Dangling links whose names match hidden
