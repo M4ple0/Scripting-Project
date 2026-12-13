@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from core.models import CodeInput, Finding
 
-from .base import ANY, PY, Rule, run_rules
+from .base import ANY, PY, RUST, Rule, run_rules
 
 NAME = "insecure_config"
 DESCRIPTION = "Debug mode, disabled certificate checks, wildcard CORS/hosts, world-writable files, temp files"
@@ -89,6 +89,42 @@ RULES = [
         pattern=r"""\b(?:LD_PRELOAD|LD_LIBRARY_PATH|DYLD_INSERT_LIBRARIES)\b.*(?:request|req\.|input\(|argv|\$_(?:GET|POST))""",
         message="Allowing untrusted input into dynamic loader variables enables arbitrary library hijacking.",
         recommendation="Never populate dynamic loader environment variables from user input.",
+    ),
+    Rule(
+        id="CFG013", title="Rust TLS certificate verification disabled", severity="high", cwe="CWE-295", languages=RUST,
+        pattern=r"""\bdanger_accept_invalid_(?:certs|hostnames)\s*\(\s*true\b|\bSslVerifyMode::NONE\b|\.dangerous\s*\(\s*\)|\bset_certificate_verifier\s*\(""",
+        message="Disabled or custom certificate checks can let an attacker impersonate the server.",
+        recommendation="Keep default verification and add your private CA as a root certificate.",
+    ),
+    Rule(
+        id="CFG014", title="Rust server binds to all network interfaces", severity="low", cwe="CWE-1327", languages=RUST,
+        pattern=r""""0\.0\.0\.0:\d+"|\(\s*"0\.0\.0\.0"\s*,|\(\s*\[\s*0\s*,\s*0\s*,\s*0\s*,\s*0\s*\]\s*,|\bIpv4Addr::UNSPECIFIED\b""",
+        message="The service listens on every interface.",
+        recommendation="Bind to 127.0.0.1 unless public exposure is intended.",
+    ),
+    Rule(
+        id="CFG015", title="Rust permissive CORS policy", severity="medium", cwe="CWE-942", languages=RUST,
+        pattern=r"""\b(?:CorsLayer|Cors)::permissive\s*\(|\.allow_any_origin\s*\(|\.allow_origin\s*\(\s*(?:tower_http::cors::)?Any\b""",
+        message="Any website may call this API from a visitor's browser.",
+        recommendation="List the specific origins that need access.",
+    ),
+    Rule(
+        id="CFG016", title="Rust world-writable file permissions", severity="medium", cwe="CWE-732", languages=RUST,
+        pattern=r"""(?:\bfrom_mode|\bset_mode|\.mode)\s*\(\s*0o[0-7]?[0-7]{2}[2367]\s*\)""",
+        message="Every local user can modify the file.",
+        recommendation="Use 0o600 for files and 0o700 for directories.",
+    ),
+    Rule(
+        id="CFG017", title="Rust umask(0) or switch to root", severity="high", cwe="CWE-250", languages=RUST,
+        pattern=r"""\blibc::(?:umask|setuid|seteuid)\s*\(\s*0\s*\)|\bsetuid\s*\(\s*(?:Uid::from_raw\s*\(\s*0\s*\)|Uid::ROOT)""",
+        message="Clearing the umask or switching to UID 0 widens what an attacker can do.",
+        recommendation="Use a restrictive umask and run as a non-root user.",
+    ),
+    Rule(
+        id="CFG018", title="Predictable temporary file path", severity="medium", cwe="CWE-377", languages=RUST,
+        pattern=r"""\btemp_dir\s*\(\s*\)\s*\.join\s*\(|\b(?:File::create|fs::write)\s*\(\s*"/tmp/""",
+        message="A predictable name in a shared directory can be pre-created or symlinked by another user.",
+        recommendation="Use the tempfile crate (NamedTempFile or tempdir()).",
     ),
 ]
 

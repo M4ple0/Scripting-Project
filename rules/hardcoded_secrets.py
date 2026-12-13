@@ -6,13 +6,13 @@ import re
 
 from core.models import CodeInput, Finding
 
-from .base import ANY, SUPPRESSION, Rule, is_comment, run_rules
+from .base import ANY, RUST_TYPE, SUPPRESSION, Rule, is_comment, run_rules
 
 NAME = "hardcoded_secrets"
 DESCRIPTION = "Passwords, API keys, tokens and private keys written into the source code"
 
 _PLACEHOLDER = (
-    r"""(?i)(?:os\.environ|getenv|process\.env|changeme|change_me|placeholder|example|"""
+    r"""(?i)(?:os\.environ|getenv|process\.env|env::var|env!\(|changeme|change_me|placeholder|example|"""
     r"""your[_-]?(?:pass|pwd|key|token)|<[^>]+>|\*{3,}|\{\{|x{6,})"""
 )
 _FIX = "Load secrets from environment variables or a secrets manager and rotate the exposed value."
@@ -20,7 +20,7 @@ _FIX = "Load secrets from environment variables or a secrets manager and rotate 
 RULES = [
     Rule(
         id="SEC001", title="Hardcoded password", severity="high", cwe="CWE-798", languages=ANY,
-        pattern=r"""(?i)\b\w*(?:passw(?:or)?d|pwd|passphrase)\w*["']?\s*[:=]\s*["'][^"'\s]{4,}["']""",
+        pattern=r"""(?i)\b\w*(?:passw(?:or)?d|pwd|passphrase)\w*["']?\s*""" + RUST_TYPE + r"""[:=]\s*(?:String::from\(\s*)?b?["'][^"'\s]{4,}["']""",
         exclude=_PLACEHOLDER + r"""|(?i:_(?:field|label|prompt|help|hint|name|type|url|policy|regex|min|max|length|confirm)\w*["']?\s*[:=])""",
         message="A password appears to be written directly in the source code.",
         recommendation=_FIX,
@@ -28,7 +28,8 @@ RULES = [
     Rule(
         id="SEC002", title="Hardcoded API key or secret", severity="high", cwe="CWE-798", languages=ANY,
         pattern=(r"""(?i)\b\w*(?:api[_-]?key|apikey|secret(?:[_-]?key)?|access[_-]?token|auth[_-]?token|"""
-                 r"""client[_-]?secret|private[_-]?key)\w*["']?\s*[:=]\s*["'][A-Za-z0-9_\-/+=.]{12,}["']"""),
+                 r"""client[_-]?secret|private[_-]?key)\w*["']?\s*""" + RUST_TYPE
+                 + r"""[:=]\s*(?:String::from\(\s*)?b?["'][A-Za-z0-9_\-/+=.]{12,}["']"""),
         exclude=_PLACEHOLDER,
         message="An API key, token or secret appears to be written directly in the source code.",
         recommendation=_FIX,
@@ -109,7 +110,7 @@ _ENTROPY_RULE = Rule(
 )
 _NAME_HINT = re.compile(r"(?i)(?:key|secret|token|passw|credential|auth)")
 _LONG_STRING = re.compile(r"""["']([A-Za-z0-9+/=_\-]{24,})["']""")
-_FROM_ENV = re.compile(r"(?i)(?:os\.environ|getenv|process\.env)")
+_FROM_ENV = re.compile(r"(?i)(?:os\.environ|getenv|process\.env|env::var|env!\()")
 
 
 def _entropy(text: str) -> float:

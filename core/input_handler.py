@@ -28,6 +28,7 @@ EXTENSION_LANGUAGES = {
     ".go": "go",
     ".rb": "ruby",
     ".sh": "shell",
+    ".rs": "rust",
 }
 # Directory names we never look inside (deps, caches, build output).
 # Intentionally excluded scope: dependency installs (node_modules,

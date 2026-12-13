@@ -5,7 +5,7 @@ import re
 
 from core.models import CodeInput, Finding
 
-from .base import C, GO, JAVA, JS, PHP, PY, RUBY, SHELL, SUPPRESSION, Rule, is_comment, make_finding, run_rules
+from .base import C, GO, JAVA, JS, PHP, PY, RUBY, RUST, SHELL, SUPPRESSION, Rule, is_comment, make_finding, run_rules
 
 NAME = "memory_and_system"
 DESCRIPTION = "C/C++ memory bugs, Zip Slip archive extraction, unsafe file uploads, Shell/Java/Go/Ruby security sinks"
@@ -99,6 +99,32 @@ RULES = [
         exclude=r"""secure_filename|path\.basename|basename\(""",
         message="Saving uploaded files with client-supplied names without validation enables path traversal or web-shell upload.",
         recommendation="Sanitize with secure_filename() or generate random UUID filenames, validate file type, and store outside the web root.",
+    ),
+    Rule(
+        id="MEM013", title="Rust unsafe block or function", severity="low", cwe="CWE-119", languages=RUST,
+        pattern=r"""\bunsafe\s*\{|\bunsafe\s+(?:fn|impl)\b""",
+        message="The compiler cannot verify memory safety here.",
+        recommendation="Keep unsafe code small, document the invariant with a SAFETY comment and test it with Miri.",
+    ),
+    Rule(
+        id="MEM014", title="Rust unchecked memory operation", severity="medium", cwe="CWE-119", languages=RUST,
+        pattern=r"""\b(?:mem::)?transmute(?:_copy)?\s*(?:::<.*>)?\s*\(|\bget_unchecked(?:_mut)?\s*\(|\bfrom_(?:utf8_unchecked(?:_mut)?|raw_parts(?:_mut)?)\s*\(|\.set_len\s*\([^)]*\)\s*;|\bmem::uninitialized\b|\bunwrap_unchecked\s*\(""",
+        message="This operation skips safety checks; a wrong assumption is undefined behaviour.",
+        recommendation="Use the checked equivalent, or prove and document the invariant.",
+    ),
+    Rule(
+        id="MEM015", title="Rust archive entry path used without validation", severity="high", cwe="CWE-22", languages=RUST,
+        pattern=r"""\.join\s*\(\s*&?\w*(?:file|entry)\.(?:name|path)\s*\(|\bentry\.unpack\s*\(""",
+        exclude=r"""enclosed_name|unpack_in""",
+        message="An entry path such as ../x can write outside the destination (Zip Slip).",
+        recommendation="Use zip's enclosed_name() or tar's unpack_in().",
+    ),
+    Rule(
+        id="MEM016", title="Rust file path built from external input", severity="medium", cwe="CWE-22", languages=RUST,
+        pattern=r"""(?:\bFile::(?:open|create)|\bNamedFile::open(?:_async)?|\bfs::(?:read|read_to_string|write|remove_file|remove_dir_all))\s*\(.*(?:format!\s*\(|\b(?:params|query|payload|form)\.\w+|\bmatch_info\s*\(|\benv::args)""",
+        exclude=r"""file_name\s*\(\s*\)""",
+        message="A path built at runtime may allow ../ traversal if any part is user input.",
+        recommendation="Canonicalize the path and confirm it starts_with() the allowed base directory.",
     ),
 ]
 

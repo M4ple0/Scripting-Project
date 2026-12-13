@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from core.models import CodeInput, Finding
 
-from .base import ANY, Rule, run_rules
+from .base import ANY, RUST, RUST_TYPE, Rule, run_rules
 
 NAME = "weak_crypto"
 DESCRIPTION = "MD5/SHA-1, DES/RC4/ECB, predictable random numbers, short keys, obsolete TLS"
@@ -49,7 +49,7 @@ RULES = [
     Rule(
         id="CRY006", title="Hardcoded cryptographic IV, nonce, or salt", severity="high", cwe="CWE-329",
         languages=ANY,
-        pattern=r"""(?i)(?:\b\w*_(?:iv|nonce|salt)|\b(?:iv|nonce|salt))\s*[:=]\s*(?:b?["'][^"']{4,}["']|Buffer\.from\s*\(\s*["'][^"']{4,}["']|bytes\.fromhex\s*\(\s*["'][0-9a-f]{8,}["'])""",
+        pattern=r"""(?i)(?:\b\w*_(?:iv|nonce|salt)|\b(?:iv|nonce|salt))\s*""" + RUST_TYPE + r"""[:=]\s*(?:b?["'][^"']{4,}["']|Buffer\.from\s*\(\s*["'][^"']{4,}["']|bytes\.fromhex\s*\(\s*["'][0-9a-f]{8,}["'])""",
         message="Reusing a static IV, nonce, or salt breaks semantic security and can leak plaintext or keys.",
         recommendation="Generate a fresh cryptographic random IV/nonce/salt per operation (os.urandom / crypto.randomBytes).",
     ),
@@ -74,6 +74,55 @@ RULES = [
                  r"""|["']http://(?!(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|example\.(?:com|org|net)|schemas\.|www\.w3\.org))[^"'\s]*(?:api|auth|login|token|oauth|admin|bank|pay)[^"'\s]*["']"""),
         message="Sensitive traffic over cleartext HTTP, FTP, or Telnet can be intercepted or modified in transit.",
         recommendation="Use HTTPS, SFTP, or SSH for all network communication carrying credentials or sensitive data.",
+    ),
+    Rule(
+        id="CRY010", title="Rust weak hash (MD5 / SHA-1)", severity="medium", cwe="CWE-328", languages=RUST,
+        pattern=r"""\b(?:Md5|Sha1)::(?:new|digest)\b|\bmd5::compute\s*\(|\bMessageDigest::(?:md5|sha1)\s*\(|\bSHA1_FOR_LEGACY_USE_ONLY\b""",
+        message="MD5 and SHA-1 are broken for security use.",
+        recommendation="Use SHA-256 or better, and Argon2 for passwords.",
+    ),
+    Rule(
+        id="CRY011", title="Rust weak cipher or ECB mode", severity="high", cwe="CWE-327", languages=RUST,
+        pattern=r"""\b(?:Des|TdesEde2|TdesEde3|Rc4|Rc2|Blowfish)(?:::<[^>]*>)?::new\w*\s*\(|\becb::(?:Encryptor|Decryptor)\b|\bCipher::(?:des_\w+|rc4|bf_\w+|aes_\d+_ecb)\s*\(""",
+        message="Obsolete ciphers and ECB mode do not protect data adequately.",
+        recommendation="Use the aes-gcm or chacha20poly1305 crate.",
+    ),
+    Rule(
+        id="CRY012", title="Rust unauthenticated CBC mode", severity="medium", cwe="CWE-327", languages=RUST,
+        pattern=r"""\bcbc::(?:Encryptor|Decryptor)\b|\bCipher::aes_\d+_cbc\s*\(""",
+        message="CBC without a MAC is open to tampering and padding-oracle attacks.",
+        recommendation="Use an authenticated cipher such as AES-GCM.",
+    ),
+    Rule(
+        id="CRY013", title="Rust non-cryptographic or fixed-seed random generator", severity="medium", cwe="CWE-338", languages=RUST,
+        pattern=r"""(?i)^(?=.*(?:\bSmallRng::|\bfastrand::|\bseed_from_u64\s*\(|\boorandom::))(?=.*(?:token|passw|secret|session|otp|nonce|salt|api_?key|reset|csrf))""",
+        message="These generators are predictable and must not create secrets.",
+        recommendation="Use rand::rngs::OsRng or the getrandom crate.",
+    ),
+    Rule(
+        id="CRY014", title="Rust short RSA key", severity="medium", cwe="CWE-326", languages=RUST,
+        pattern=r"""\bRsaPrivateKey::new\s*\([^,]+,\s*(?:512|768|1024)\s*\)|\bRsa::generate\s*\(\s*(?:512|768|1024)\s*\)""",
+        message="This key length is too short.",
+        recommendation="Use at least 2048 bits.",
+    ),
+    Rule(
+        id="CRY015", title="Rust obsolete TLS version", severity="high", cwe="CWE-327", languages=RUST,
+        pattern=r"""\bSslVersion::(?:SSL3|TLS1|TLS1_1)\b|\bVersion::TLS_1_[01]\b""",
+        message="TLS 1.0/1.1 and SSL are deprecated.",
+        recommendation="Require TLS 1.2 or newer.",
+    ),
+    Rule(
+        id="CRY016", title="Rust hardcoded IV, nonce or salt", severity="high", cwe="CWE-329", languages=RUST,
+        pattern=r"""(?i)\b(?:\w*_)?(?:iv|nonce|salt)\b\s*(?::[^=]*)?=\s*(?:\*b"[^"]{4,}"|&?\[\s*(?:0x[0-9a-f]+|\d+)(?:u8)?\s*[,;])|\bNonce::(?:from_slice|assume_unique_for_key)\s*\(\s*\*?b\"""",
+        exclude=r"""\blet\s+mut\b""",
+        message="A static IV, nonce or salt breaks the security of the scheme.",
+        recommendation="Generate a fresh random value with OsRng for each operation.",
+    ),
+    Rule(
+        id="CRY017", title="Rust weak password-hashing cost", severity="medium", cwe="CWE-916", languages=RUST,
+        pattern=r"""\bpbkdf2(?:_hmac)?(?:::<[^>]*>+)?\s*\([^;]*,\s*[1-9](?:_?\d){0,4}\s*,|\bbcrypt::hash\s*\([^;]*,\s*[4-9]\s*\)""",
+        message="A low cost makes offline cracking much faster.",
+        recommendation="Use Argon2id, PBKDF2 with 600,000+ iterations, or bcrypt cost 12+.",
     ),
 ]
 

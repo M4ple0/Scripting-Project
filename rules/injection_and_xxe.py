@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from core.models import CodeInput, Finding
 
-from .base import ANY, JAVA, JS, PHP, PY, RUBY, Rule, run_rules
+from .base import ANY, C, GO, JAVA, JS, PHP, PY, RUBY, RUST, SHELL, Rule, run_rules
 
 NAME = "injection_and_xxe"
 DESCRIPTION = "XXE parsers, NoSQL/LDAP/XPath/SSTI/email/CSV injection, ReDoS patterns, sensitive data logging"
@@ -78,7 +78,7 @@ RULES = [
     ),
     Rule(
         id="INJ009", title="ReDoS: catastrophic regex or regex compiled from user input", severity="medium",
-        cwe="CWE-1333", languages=ANY,
+        cwe="CWE-1333", languages=PY + JS + PHP + JAVA + GO + RUBY + C + SHELL,
         pattern=(r"""\(\s*(?:[^()]*[+*][^()]*)\)\s*[+*]"""
                  r"""|\b(?:new\s+RegExp|re\.(?:compile|match|search|findall))\s*\(\s*(?:request\.|req\.(?:query|body|params)|\$_(?:GET|POST))"""),
         message="Nested quantifiers or attacker-supplied regular expressions can cause exponential backtracking (Denial of Service).",
@@ -105,6 +105,20 @@ RULES = [
         pattern=r"""(?i)\bORDER\s+BY\s+["']?\s*(?:\+|%s|\{|\$\{|\.\s*\$)""",
         message="Interpolating column names or sort directions into ORDER BY allows blind SQL injection.",
         recommendation="Map user sort keys through a fixed dictionary/allow-list of permitted column names.",
+    ),
+    Rule(
+        id="INJ013", title="Rust secret written to logs", severity="medium", cwe="CWE-532", languages=RUST,
+        pattern=r"""\b(?:trace|debug|info|warn|error|e?println)!\s*\(.*(?:\{(?:\w+\.)?(?:password|passwd|secret|api_key|access_token|private_key)(?::[^}]*)?\}|",\s*(?:[^()]*,\s*)?&?(?:\w+\.)*(?:password|passwd|secret|api_key|access_token|private_key)\s*[,)])""",
+        exclude=r"""(?i)redacted|masked|\*\*\*""",
+        message="Secrets written to logs are exposed to anyone who can read them.",
+        recommendation="Omit or redact secrets before logging.",
+    ),
+    Rule(
+        id="INJ014", title="Rust LDAP filter built with format!", severity="high", cwe="CWE-90", languages=RUST,
+        pattern=r"""(?i)\bformat!\s*\(\s*"\(+[&|!]?\(?(?:uid|cn|sAMAccountName|mail|memberOf)=[^"]*\{""",
+        exclude=r"""ldap_escape""",
+        message="Unescaped input in an LDAP filter can change the query.",
+        recommendation="Escape values with ldap3::ldap_escape().",
     ),
 ]
 

@@ -1,9 +1,11 @@
 """OS command injection: shell commands built from variable data."""
 from __future__ import annotations
 
+import re
+
 from core.models import CodeInput, Finding
 
-from .base import C, GO, JAVA, JS, PHP, PY, RUBY, Rule, run_rules
+from .base import C, GO, JAVA, JS, PHP, PY, RUBY, RUST, SUPPRESSION, Rule, is_comment, make_finding, run_rules
 
 NAME = "command_injection"
 DESCRIPTION = "Shell commands that include variable or user-controlled text"
@@ -67,8 +69,51 @@ RULES = [
         message="Executing commands through a shell or concatenated string allows arbitrary command injection.",
         recommendation="Invoke executables directly with separate argument arrays and validate untrusted inputs.",
     ),
+    Rule(
+        id="CMD009", title="Rust shell invoked with a dynamic command", severity="high", cwe="CWE-78", languages=RUST,
+        pattern="",
+        message="A shell runs a command built from non-constant text, so crafted input can run extra commands.",
+        recommendation="Call the program directly with Command::new(program).args([...]) and validate the input.",
+    ),
+    Rule(
+        id="CMD010", title="Rust program name taken from external input", severity="high", cwe="CWE-78", languages=RUST,
+        pattern=r"""\bCommand::new\s*\(\s*&?(?:params|query|payload|form|input|user_\w+|req\b|env::args)""",
+        message="Input that a user controls chooses which program is executed.",
+        recommendation="Map user choices to a fixed allow-list of executables.",
+    ),
 ]
 
 
+_RUST_SHELL = re.compile(r'\bCommand::new\s*\(\s*"(?:/(?:usr/)?bin/)?(?:sh|bash|zsh|cmd(?:\.exe)?|powershell(?:\.exe)?|pwsh)"\s*\)')
+_SHELL_FLAG = re.compile(r'"(?:-c|/[cC]|-Command)"')
+# After the flag: the command is a plain literal only if nothing is computed from it.
+_LITERAL_COMMAND = re.compile(r'^\s*(?:\)\s*\.arg\s*\(|,)\s*"(?:[^"\\]|\\.)*"\s*[\])]')
+
+
+def _rust_shell_commands(code: CodeInput) -> list[Finding]:
+    """Follow a builder chain over several lines, as rustfmt usually splits it."""
+    if code.language not in ("rust", "unknown"):
+        return []
+    rule = next(r for r in RULES if r.id == "CMD009")
+    lines, findings = code.lines, []
+    for index, line in enumerate(lines):
+        start = _RUST_SHELL.search(line)
+        if not start or is_comment(line, "rust") or SUPPRESSION.search(line):
+            continue
+        parts = [line[start.start():]]
+        for following in lines[index + 1:index + 10]:
+            if ";" in parts[-1]:
+                break
+            if not is_comment(following, "rust"):
+                parts.append(following)
+        statement = " ".join(part.strip() for part in parts).split(";")[0]
+        flag = _SHELL_FLAG.search(statement)
+        # With no flag in this statement, args may be added later: not reported.
+        if flag and not _LITERAL_COMMAND.match(statement[flag.end():]):
+            findings.append(make_finding(rule, code, index + 1, line))
+    return findings
+
+
 def check(code: CodeInput) -> list[Finding]:
-    return run_rules(code, RULES)
+    simple_rules = [r for r in RULES if r.pattern]
+    return run_rules(code, simple_rules) + _rust_shell_commands(code)

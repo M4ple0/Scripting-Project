@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from core.models import CodeInput, Finding
 
-from .base import ANY, GO, JAVA, JS, PHP, PY, RUBY, Rule, run_rules
+from .base import ANY, GO, JAVA, JS, PHP, PY, RUBY, RUST, Rule, run_rules
 
 NAME = "sql_injection"
 DESCRIPTION = "SQL statements assembled with concatenation, formatting or f-strings"
@@ -23,7 +23,7 @@ RULES = [
         id="SQL002", title="SQL string built dynamically", severity="medium", cwe="CWE-89", languages=ANY,
         pattern=(r"""(?i)^(?=.*\b(?:select\b.+\bfrom|insert\s+into|update\b.+\bset|delete\s+from)\b)"""
                  r"""(?=.*(?:["']\s*\+|\+\s*["']|["']\s*%\s*(?:\(|[A-Za-z_]\w*\s*(?:[,)\]]|$))"""
-                 r"""|\.format\s*\(|\$\{|\bf["']))"""),
+                 r"""|\.format\s*\(|\$\{|\bf["']|\bformat!\s*\(\s*r?#*"[^\n]*\{))"""),
         message="A SQL statement is assembled from pieces at runtime. If any piece is user input it is injectable.",
         recommendation=_FIX,
     ),
@@ -62,6 +62,12 @@ RULES = [
                  r"""|\.extra\s*\(\s*(?:where|select)\s*=|\.(?:where|find_by_sql|order)\s*\(\s*"[^"]*#\{"""),
         message="Raw ORM SQL helper receives interpolated or concatenated text instead of bound parameters.",
         recommendation="Use ORM filter methods or bind named parameters (e.g. text('... :id').bindparams(id=val)).",
+    ),
+    Rule(
+        id="SQL008", title="Rust query built with format! or concatenation", severity="high", cwe="CWE-89", languages=RUST,
+        pattern=r"""(?:\b(?:sqlx::)?(?:query|query_as|query_scalar)(?:::<[^()]*>)?|\bsql_query|\.(?:execute|execute_batch|query|query_row|query_map|query_one|query_opt|batch_execute|prepare))\s*\(\s*&?\s*(?:format!\s*\(|\(?\s*String::from\s*\([^)]*\)\s*\+)""",
+        message="A database call receives SQL built at runtime, so input can change the query.",
+        recommendation="Use placeholders and bind values: sqlx .bind(), rusqlite params![], or Diesel .bind().",
     ),
 ]
 

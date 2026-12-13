@@ -3,12 +3,12 @@ from __future__ import annotations
 
 from core.models import CodeInput, Finding
 
-from .base import ANY, GO, JAVA, JS, PHP, PY, Rule, run_rules
+from .base import ANY, GO, JAVA, JS, PHP, PY, RUST, RUST_TYPE, Rule, run_rules
 
 NAME = "auth_and_jwt"
 DESCRIPTION = "JWT signature bypass, 'none' algorithm, hardcoded session secrets, timing attacks, weak password hashing"
 
-_PLACEHOLDER = r"""(?i)(?:os\.environ|getenv|process\.env|changeme|placeholder|example|<[^>]+>|\*{3,})"""
+_PLACEHOLDER = r"""(?i)(?:os\.environ|getenv|process\.env|env::var|env!\(|changeme|placeholder|example|<[^>]+>|\*{3,})"""
 
 RULES = [
     Rule(
@@ -31,7 +31,8 @@ RULES = [
     Rule(
         id="AUTH003", title="Hardcoded JWT signing secret", severity="high", cwe="CWE-798", languages=ANY,
         pattern=(r"""(?i)\bjwt\.(?:encode|sign|decode|verify)\s*\([^,\n]+,\s*["'][^"']{3,}["']"""
-                 r"""|\bJWT_SECRET(?:_KEY)?\s*[:=]\s*["'][^"']{3,}["']"""),
+                 r"""|\bJWT_SECRET(?:_KEY)?\s*""" + RUST_TYPE + r"""[:=]\s*b?["'][^"']{3,}["']"""
+                 r"""|\b(?:EncodingKey|DecodingKey)::from_secret\s*\(\s*b?"[^"]{3,}["]"""),
         exclude=_PLACEHOLDER,
         message="A hardcoded JWT secret lets anyone who reads the code forge valid authentication tokens.",
         recommendation="Load signing keys from environment variables or a KMS/secrets manager and rotate compromised secrets.",
@@ -48,9 +49,9 @@ RULES = [
     ),
     Rule(
         id="AUTH005", title="Non-constant-time comparison of secret / MAC / signature", severity="medium",
-        cwe="CWE-208", languages=PY + JS + PHP + GO + JAVA,
-        pattern=r"""(?i)\b\w*(?:signature|hmac|digest|mac_tag|csrf_token|api_token)\w*\s*(?:===|==|!=)\s*(?!None\b|null\b|undefined\b|""|'')\w+""",
-        exclude=r"""compare_digest|timingSafeEqual|hash_equals|ConstantTimeCompare|MessageDigest\.isEqual""",
+        cwe="CWE-208", languages=PY + JS + PHP + GO + JAVA + RUST,
+        pattern=r"""(?i)\b\w*(?:signature|hmac|digest|mac_tag|csrf_token|api_token)\w*\s*(?:===|==|!=)\s*(?!None\b|null\b|undefined\b|""|'')&?\w+""",
+        exclude=r"""compare_digest|timingSafeEqual|hash_equals|ConstantTimeCompare|MessageDigest\.isEqual|ct_eq|constant_time_eq|verify_slice""",
         message="Standard equality checks short-circuit on the first differing byte, leaking secret bytes via timing side channels.",
         recommendation="Use constant-time comparisons: hmac.compare_digest(), crypto.timingSafeEqual(), or hash_equals().",
     ),
@@ -82,7 +83,7 @@ RULES = [
         id="AUTH009", title="Predictable timestamp used for security token or nonce", severity="medium",
         cwe="CWE-330", languages=ANY,
         pattern=(r"""(?i)^(?=.*\b(?:token|session|nonce|csrf|reset|otp|secret)\w*\b)"""
-                 r"""(?=.*(?:\btime\.time\s*\(|\bDate\.now\s*\(|\buniqid\s*\(|\buuid\.uuid1\s*\())"""),
+                 r"""(?=.*(?:\btime\.time\s*\(|\bDate\.now\s*\(|\buniqid\s*\(|\buuid\.uuid1\s*\(|\bSystemTime::now\s*\(|\bUtc::now\s*\(|\bUuid::(?:now_v1|new_v1)\s*\())"""),
         message="Timestamps and uuid1() are easily guessed and must not be used to generate tokens or nonces.",
         recommendation="Generate security tokens with a CSPRNG: secrets.token_urlsafe(32), crypto.randomBytes(32), or random_bytes(32).",
     ),
@@ -94,6 +95,18 @@ RULES = [
                  r"""|SECURITY_AUTHENTICATION\s*,\s*["']none["']"""),
         message="Binding to LDAP anonymously allows unauthenticated directory enumeration or authentication bypass.",
         recommendation="Authenticate with a dedicated least-privilege service account and require non-empty passwords.",
+    ),
+    Rule(
+        id="AUTH011", title="Rust JWT signature validation disabled", severity="critical", cwe="CWE-347", languages=RUST,
+        pattern=r"""\binsecure_disable_signature_validation\s*\(|\bdangerous(?:::|_)(?:insecure_decode|unsafe_decode)\b|\binsecure_decode\s*(?:::<[^>]*>)?\s*\(""",
+        message="Decoding a JWT without verifying its signature lets any attacker forge claims.",
+        recommendation="Use jsonwebtoken::decode() with a DecodingKey and a Validation that pins the algorithm.",
+    ),
+    Rule(
+        id="AUTH012", title="Fast hash used on password (Rust)", severity="high", cwe="CWE-916", languages=RUST,
+        pattern=r"""(?i)\b(?:Sha1|Sha256|Sha512|Md5)::digest\s*\([^)]*passw|\bmd5::compute\s*\([^)]*passw""",
+        message="General-purpose hashes are far too fast to protect passwords.",
+        recommendation="Use the argon2, bcrypt or scrypt crate with a random salt per password.",
     ),
 ]
 

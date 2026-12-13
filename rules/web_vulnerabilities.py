@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from core.models import CodeInput, Finding
 
-from .base import ANY, GO, JAVA, JS, PHP, PY, RUBY, Rule, run_rules
+from .base import ANY, GO, JAVA, JS, PHP, PY, RUBY, RUST, Rule, run_rules
 
 NAME = "web_vulnerabilities"
 DESCRIPTION = "SSRF, open redirects, XSS/template sinks, insecure cookies, CORS+credentials, prototype pollution, mass assignment"
@@ -11,6 +11,8 @@ DESCRIPTION = "SSRF, open redirects, XSS/template sinks, insecure cookies, CORS+
 _REQ_PY = r"""\brequest\.(?:args|form|values|json|data|GET|POST|query_params|cookies|headers)\b"""
 _REQ_JS = r"""\breq\.(?:query|params|body|headers|cookies)\b"""
 _REQ_PHP = r"""\$_(?:GET|POST|REQUEST|COOKIE)"""
+# Rust has no single request object; these are the usual extractor variable names.
+_REQ_RS = r"""(?:\b(?:params|query|payload|form)\.\w+|\bmatch_info\s*\(|\bquery_string\s*\()"""
 
 RULES = [
     Rule(
@@ -110,6 +112,36 @@ RULES = [
                  r"""|\bparams\.permit!(?!\w)|\bModel::unguard\s*\("""),
         message="Passing raw request fields straight into a model lets attackers overwrite sensitive columns (e.g. is_admin, role).",
         recommendation="Explicitly allow-list editable fields using a schema, DTO, or strong parameters.",
+    ),
+    Rule(
+        id="WEB013", title="Rust open redirect with request input", severity="medium", cwe="CWE-601", languages=RUST,
+        pattern=r"""\bRedirect::(?:to|temporary|permanent|found|see_other)\s*\(.*""" + _REQ_RS + r"""|\bLOCATION\s*,.*""" + _REQ_RS + r"""""",
+        message="A request parameter chooses the redirect destination.",
+        recommendation="Allow only relative paths or an explicit list of hosts.",
+    ),
+    Rule(
+        id="WEB014", title="Rust SSRF via request input", severity="high", cwe="CWE-918", languages=RUST,
+        pattern=r"""(?:\breqwest::(?:blocking::)?get|\bclient\s*\.\s*(?:get|post|put|delete|patch|head))\s*\(.*""" + _REQ_RS + r"""""",
+        message="A request parameter chooses the address the server connects to.",
+        recommendation="Check scheme and host against an allow-list and block private address ranges.",
+    ),
+    Rule(
+        id="WEB015", title="Rust HTML built from dynamic text (XSS)", severity="high", cwe="CWE-79", languages=RUST,
+        pattern=r"""\bHtml\s*\(\s*format!|\bPreEscaped\s*\(\s*(?!")|\.content_type\s*\(\s*"text/html[^"]*"\s*\)\s*\.body\s*\(\s*format!""",
+        message="Text is placed into HTML without escaping.",
+        recommendation="Use a template engine that escapes by default, such as askama or maud.",
+    ),
+    Rule(
+        id="WEB016", title="Rust insecure cookie flag", severity="medium", cwe="CWE-614", languages=RUST,
+        pattern=r"""\.(?:secure|http_only)\s*\(\s*false\s*\)|\.same_site\s*\(\s*(?:\w+::)*SameSite::None\s*\)""",
+        message="The cookie can be stolen or sent cross-site.",
+        recommendation="Set .secure(true), .http_only(true) and SameSite::Lax or Strict.",
+    ),
+    Rule(
+        id="WEB017", title="Rust CORS reflects any origin with credentials", severity="high", cwe="CWE-942", languages=RUST,
+        pattern=r"""\bCorsLayer::very_permissive\s*\(|\bCors::permissive\s*\(\s*\)\s*\.supports_credentials""",
+        message="Any website can read authenticated responses.",
+        recommendation="Allow only listed origins when credentials are enabled.",
     ),
 ]
 

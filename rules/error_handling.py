@@ -5,7 +5,7 @@ import re
 
 from core.models import CodeInput, Finding
 
-from .base import ANY, C, JAVA, JS, PY, SUPPRESSION, Rule, is_comment, make_finding, run_rules
+from .base import ANY, C, JAVA, JS, PY, RUST, SUPPRESSION, Rule, is_comment, make_finding, run_rules
 
 NAME = "error_handling"
 DESCRIPTION = "Bare/empty except blocks, calls without timeouts, unchecked malloc, stack trace leaks"
@@ -56,6 +56,30 @@ RULES = [
                  r"""|\bdisplay_errors["']?\s*,\s*["']?(?:1|on|true)["']?"""),
         message="Exposing raw stack traces leaks internal paths, library versions, and implementation details to attackers.",
         recommendation="Log detailed errors server-side and return a generic error message with a correlation ID to clients.",
+    ),
+    Rule(
+        id="ERR008", title="Rust error silently discarded", severity="medium", cwe="CWE-390", languages=RUST,
+        pattern=r"""\bErr\s*\(\s*_\w*\s*\)\s*=>\s*(?:\{\s*\}|\(\s*\))""",
+        message="The error branch does nothing, so failures go unnoticed.",
+        recommendation="Log the error or propagate it with ?.",
+    ),
+    Rule(
+        id="ERR009", title="Rust panic on external input", severity="low", cwe="CWE-248", languages=RUST,
+        pattern=r"""(?:\benv::args|\bstdin\b|\b(?:params|query|payload|form)\.\w+|\bmatch_info\s*\().*\.(?:unwrap|expect)\s*\(""",
+        message="Malformed input panics the thread, which can be used for denial of service.",
+        recommendation="Handle the error with ? or match and return a proper response.",
+    ),
+    Rule(
+        id="ERR010", title="Rust HTTP client without a timeout", severity="low", cwe="CWE-400", languages=RUST,
+        pattern=r"""\breqwest::(?:blocking::)?(?:get\s*\(|Client::new\s*\()""",
+        message="reqwest::get and Client::new may wait a very long time on a slow server.",
+        recommendation="Build the client with Client::builder().timeout(...).",
+    ),
+    Rule(
+        id="ERR011", title="Rust internal error detail returned to client", severity="medium", cwe="CWE-209", languages=RUST,
+        pattern=r"""(?:HttpResponse::\w+\s*\(\s*\)\s*\.body|StatusCode::INTERNAL_SERVER_ERROR\s*,)\s*\(?\s*(?:format!\s*\(.*(?:\{:#?\?\}|\{e(?:rr)?(?::[^}]*)?\}|,\s*e(?:rr)?\b)|e(?:rr)?\.to_string\s*\()""",
+        message="Internal error text can reveal paths, queries and library details.",
+        recommendation="Log the error server-side and return a generic message.",
     ),
 ]
 

@@ -17,6 +17,7 @@ GO = ("go",)
 RUBY = ("ruby",)
 SHELL = ("shell",)
 ANY = ("*",)
+RUST = ("rust",)
 
 # Comment markers per language, used to skip lines that are only comments.
 COMMENT_PREFIXES = {
@@ -24,6 +25,7 @@ COMMENT_PREFIXES = {
     "shell": ("#",),
     "ruby": ("#",),
     "php": ("//", "#", "/*", "* ", "*/"),
+    "rust": ("//", "/*", "* ", "*/"),
 }
 _C_STYLE = ("//", "/*", "* ", "*/")
 # C-family languages share one prefix set; assign it rather than repeating per language
