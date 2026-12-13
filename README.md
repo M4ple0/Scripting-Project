@@ -44,8 +44,13 @@ not the menu's terminal controls and artwork. Both `--output` and the viewer's
 incomplete-traversal checks as the CLI; choose a separate report path. When the
 menu gate is active, both save methods include its status and threshold in text
 or as a `policy_gate` object in JSON. With no readable inputs, gated saves record
-INCOMPLETE; without a gate, the menu visibly rejects `--output`. CLI reports
-retain their existing schema.
+INCOMPLETE; without a gate, the menu visibly rejects `--output`. For partial
+scans, both save methods mark the report INCOMPLETE and include warnings, even
+without a gate. In JSON these appear as `scan_status` and `warnings`; complete
+no-gate reports are unchanged. CLI reports retain their existing schema.
+The scan prompt accepts either `--config policy.json` or `--config=policy.json`
+(and likewise for other value-taking scan flags). Quote paths containing spaces,
+for example `--config="my policies/policy.json"`.
 
 Every text report ends with a **risk score** (findings weighted by severity: info 0, low 1,
 medium 3, high 7, critical 10) and the average per input.

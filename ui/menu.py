@@ -16,6 +16,7 @@ import shutil
 import sys
 import threading
 import time
+import textwrap
 
 from core.chunker import chunk_code
 from core.input_handler import (
@@ -28,7 +29,7 @@ from core.input_handler import (
 )
 from core.models import SEVERITIES, SEVERITY_RANK
 from core.report import format_json, format_text
-from rules.engine import analyze_many, analyze_many_with_status, list_rules, load_rules
+from rules.engine import analyze_many_with_status, list_rules, load_rules
 import main as cli
 
 from .kitty_art import (
@@ -572,9 +573,24 @@ def _parse_scan_command(raw: str, state: MenuState) -> dict:
     paths: list[str] = []
     valid_langs = sorted(set(EXTENSION_LANGUAGES.values()))
 
+    value_options = {"--min-severity", "--format", "--language", "--max-kb",
+                     "--config", "--fail-on", "--output", "-o"}
+    # Normalize only known value-taking options, preserving additional '=' signs.
+    normalized = []
+    for token in tokens:
+        option, sep, value = token.partition('=')
+        if sep and option in value_options:
+            normalized.extend((option, value))
+        else:
+            normalized.append(token)
+    tokens = normalized
+
     i = 0
     while i < len(tokens):
         tok = tokens[i]
+        if tok in value_options and (i + 1 >= len(tokens) or not tokens[i + 1]
+                                     or (tokens[i + 1].startswith('-') and tokens[i + 1] != '-')):
+            return {"action": "error", "message": f"{tok} needs a value."}
         if tok == "--min-severity":
             if i + 1 >= len(tokens):
                 return {"action": "error", "message": "--min-severity needs a value: " + ", ".join(SEVERITIES)}
@@ -654,7 +670,7 @@ def _parse_scan_command(raw: str, state: MenuState) -> dict:
         try:
             config = cli.load_policy_config(config_path)
         except cli.ConfigError as exc:
-            return {"action": "error", "message": str(exc)}
+            return {"action": "error", "message": str(exc), "config_path": config_path}
         if "min_severity" in config and "min_severity" not in explicit:
             min_severity = config["min_severity"]
         if "format" in config and "format" not in explicit:
@@ -857,14 +873,24 @@ def _policy_gate(load_result, all_findings, threshold):
 
 
 def _menu_report(findings, load_result, report_format, gate, *, color=False):
+    incomplete = load_result.incomplete or not load_result.inputs
+    warnings = load_result.warnings or ["Input loading or analysis was incomplete; no clean conclusion is possible."]
     if report_format == 1:
         report = format_json(findings, len(load_result.inputs))
-        if gate is not None:
+        if gate is not None or incomplete:
             data = json.loads(report)
-            data["policy_gate"] = gate
+            if gate is not None:
+                data["policy_gate"] = gate
+            if incomplete:
+                data["scan_status"] = "INCOMPLETE"
+                data["warnings"] = warnings
             report = json.dumps(data, indent=2)
         return report
     report = format_text(findings, len(load_result.inputs), color=color)
+    if incomplete:
+        report = ("Scan: INCOMPLETE — no clean conclusion is possible.\n"
+                  + "\n".join(f"warning: {warning}" for warning in warnings)
+                  + "\n\n" + report)
     if gate is not None:
         report = f"Policy gate: {gate['status']} (threshold: {gate['threshold']})\n\n{report}"
     return report
@@ -1025,7 +1051,19 @@ def _screen_scan_path(session: _TerminalSession, state: MenuState) -> None:
             ]
             continue
         if action == "error":
-            notice_lines = [fg(ERR_COL) + parsed["message"] + RESET]
+            if "config_path" in parsed:
+                path = parsed["config_path"]
+                reason = parsed["message"].replace(repr(path), "", 1).replace("  ", " ").strip()
+                cols, rows = shutil.get_terminal_size()
+                width = max(10, cols - 4)
+                # Keep the reason and a recognizable path near the prompt.
+                reason_lines = textwrap.wrap(reason, width=width)[:max(1, rows - 5)]
+                path_width = max(4, width - len("Policy: "))
+                shown = path if len(path) <= path_width else "..." + path[-(path_width - 3):]
+                notice_lines = [fg(ERR_COL) + line + RESET for line in reason_lines]
+                notice_lines.append(fg(TEXT_DIM) + "Policy: " + shown + RESET)
+            else:
+                notice_lines = [fg(ERR_COL) + parsed["message"] + RESET]
             continue
 
         paths = parsed["paths"]
@@ -1157,7 +1195,11 @@ def _screen_paste_scan(session: _TerminalSession, state: MenuState) -> None:
     def do_scan(update_status):
         update_status("Analysing pasted snippet with rules & AST…")
         min_rank = SEVERITY_RANK[state.severity_name]
-        found = [f for f in analyze_many(loaded.inputs) if SEVERITY_RANK[f.severity] >= min_rank]
+        all_found, analysis_incomplete = analyze_many_with_status(loaded.inputs)
+        if analysis_incomplete:
+            loaded.incomplete = True
+            loaded.warnings.append("Incomplete analysis: one or more rule scripts failed or were skipped.")
+        found = [f for f in all_found if SEVERITY_RANK[f.severity] >= min_rank]
         update_status(f"Done! {len(found)} finding(s)")
         return found
 
