@@ -37,17 +37,37 @@ class ConfigError(ValueError):
     """A --config file problem with a human-readable message."""
 
 
+class _DuplicateKeyError(ValueError):
+    """Internal: a JSON object contained the same key twice."""
+
+
+def _no_duplicate_object(pairs: list) -> dict:
+    """object_pairs_hook that rejects duplicate keys at any nesting level.
+
+    The stdlib json module silently keeps the last value on duplicates;
+    for a security policy that would hide user mistakes, so raise instead.
+    Called for every JSON object (top level and nested).
+    """
+    obj: dict = {}
+    for key, value in pairs:
+        if key in obj:
+            raise _DuplicateKeyError("duplicate key %r" % (key,))
+        obj[key] = value
+    return obj
+
+
 def load_policy_config(path: str) -> dict:
     """Load and validate a JSON policy file for the `rules` command.
 
     Uses only the standard-library json module (Python 3.8 compatible).
     Raises ConfigError with a clear message for: missing/unreadable files,
-    malformed JSON, a non-object top level, unknown keys, wrong types and
-    invalid choices. Returns the validated dict (JSON null becomes None).
+    malformed JSON, duplicate keys (any level), invalid UTF-8, a non-object
+    top level, unknown keys, wrong types and invalid choices. Returns the
+    validated dict (JSON null becomes None).
     """
     try:
         with open(path, "r", encoding="utf-8") as handle:
-            raw = json.load(handle)
+            raw = json.load(handle, object_pairs_hook=_no_duplicate_object)
     except FileNotFoundError:
         raise ConfigError("config file not found: %r" % (path,))
     except IsADirectoryError:
@@ -58,6 +78,11 @@ def load_policy_config(path: str) -> dict:
         raise ConfigError("config file %r is not valid UTF-8: %s" % (path, exc))
     except UnicodeError as exc:
         raise ConfigError("config file %r is not valid UTF-8: %s" % (path, exc))
+    except _DuplicateKeyError as exc:
+        raise ConfigError(
+            "config file %r has duplicate key(s): %s (keys must be unique; "
+            "duplicates are rejected, never last-wins)" % (path, exc)
+        )
     except json.JSONDecodeError as exc:
         raise ConfigError("config file %r is not valid JSON: %s" % (path, exc))
     except ValueError as exc:
@@ -477,7 +502,14 @@ def emit(text: str, path=None, inputs=None, config_path=None,
 
 
 def gather(args):
-    """Load the requested input and print any warnings. Returns None when nothing was readable."""
+    """Load the requested input and print any warnings.
+
+    Returns the LoadResult (inputs + structured ``incomplete`` flag), or
+    None when nothing was readable or --max-kb is invalid. Callers use
+    ``result.inputs`` for scanning and ``result.incomplete`` for the
+    fail_on incomplete-scan gate (structured status, never warning-text
+    matching). Warnings are already echoed to stderr here.
+    """
     # getattr with defaults: the `rules` subcommand uses default=SUPPRESS for
     # config-backed options so explicit CLI flags can be told apart from defaults.
     use_stdin = getattr(args, "stdin", False) or "-" in getattr(args, "paths", [])
@@ -498,13 +530,14 @@ def gather(args):
         print("error: no readable code to analyse. Give a file or folder, '-' for stdin, "
               "or --paste.", file=sys.stderr)
         return None
-    return result.inputs
+    return result
 
 
 def cmd_read(args) -> int:
-    inputs = gather(args)
-    if inputs is None:
+    result = gather(args)
+    if result is None:
         return 2
+    inputs = result.inputs
     print(f"{'input':<40} {'language':<11} {'lines':>6} {'chars':>8} {'chunks':>7}")
     for code in inputs:
         chunks = chunk_code(code)
@@ -520,7 +553,7 @@ def meets_severity(severity, minimum):
     return SEVERITY_RANK[severity] >= SEVERITY_RANK[minimum]
 
 def cmd_rules(args) -> int:
-    from rules.engine import analyze_many, list_rules
+    from rules.engine import analyze_many_with_status, list_rules
 
     # Narrow policy file: only --config explicitly given is ever read (no
     # implicit discovery). It may only repeat existing `rules` options.
@@ -579,13 +612,30 @@ def cmd_rules(args) -> int:
         )
         return 2
 
-    inputs = gather(args)
-    if inputs is None:
+    result = gather(args)
+    if result is None:
         return 2
-    # --min-severity filters the findings first; --fail-on is checked afterwards
-    # against only the findings that survived that filter
+    inputs = result.inputs
+    # Exit precedence for `rules`: 2 (usage/config/output/no-input/incomplete
+    # gate) beats 1 (fail_on threshold on a complete scan) beats 0 (clean).
+    # --min-severity only filters the displayed report; --fail-on always
+    # evaluates ALL unfiltered findings so hidden severities still trip the
+    # gate when the scan is complete, whatever the format/report file.
+    all_findings, analysis_incomplete = analyze_many_with_status(inputs)
+    if analysis_incomplete:
+        # Structured analysis-incomplete (rule check raised or discovery
+        # skipped a contract-invalid/unimportable script). The engine already
+        # emitted warnings.warn entries; add an explicit warning line so the
+        # reason is visible even when warnings are filtered. No exception
+        # escapes: results may be missing findings.
+        print(
+            "warning: incomplete analysis: one or more rule scripts failed "
+            "or were skipped (contract/import); results may be missing findings",
+            file=sys.stderr,
+        )
+        result.incomplete = True
     findings = [
-        f for f in analyze_many(inputs)
+        f for f in all_findings
         if meets_severity(f.severity, args.min_severity)
     ]
     if args.format == "json":
@@ -593,11 +643,48 @@ def cmd_rules(args) -> int:
     else:
         use_color = sys.stdout.isatty() and not args.no_color and not args.output
         report = format_text(findings, len(inputs), color=use_color)
+    # Preserve the (filtered) report even for incomplete scans, then fail
+    # closed when a gate was requested.
     if not emit(report, args.output, inputs, config_path, requested_paths):
         return 2
+    # Structured incomplete-scan gate: uses result.incomplete (set by the
+    # loader for missing/unreadable inputs, oversized/binary/empty skips,
+    # directory-walk errors and symlinked directories not descended into, or
+    # set above for incomplete analysis), never warning-text matching. Benign
+    # warnings such as the successful Latin-1 fallback leave incomplete False.
+    # Without a configured/explicit fail_on, partial scans keep their
+    # historical behaviour (warnings + report + exit 0).
+    if result.incomplete and args.fail_on:
+        print(
+            f"error: incomplete scan: some requested inputs were missing, "
+            f"unreadable, skipped, unwalkable or incompletely analysed; "
+            f"fail_on={args.fail_on!r} "
+            f"requires a complete scan, so no gate verdict is reported",
+            file=sys.stderr
+        )
+        return 2
     if args.fail_on and any(
-        meets_severity(f.severity, args.fail_on) for f in findings
+        meets_severity(f.severity, args.fail_on) for f in all_findings
     ):
+        # The gate tripped on unfiltered findings. When none of the displayed
+        # (min-severity filtered) findings trip the gate, the report can look
+        # empty/clean despite exit 1, so explain on stderr (stdout/JSON stays
+        # untouched for machine consumers).
+        if not any(
+            meets_severity(f.severity, args.fail_on) for f in findings
+        ):
+            hidden = sum(
+                1 for f in all_findings
+                if meets_severity(f.severity, args.fail_on)
+            )
+            print(
+                f"note: exit 1 because {hidden} finding(s) at/above "
+                f"fail_on={args.fail_on!r} are hidden by "
+                f"min-severity={args.min_severity!r} "
+                f"(report shows {len(findings)} finding(s)); "
+                f"lower --min-severity to display them",
+                file=sys.stderr,
+            )
         return 1
     return 0
 

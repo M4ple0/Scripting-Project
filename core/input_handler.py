@@ -30,6 +30,11 @@ EXTENSION_LANGUAGES = {
     ".sh": "shell",
 }
 # Directory names we never look inside (deps, caches, build output).
+# Intentionally excluded scope: dependency installs (node_modules,
+# site-packages), virtualenvs (venv, env), caches (__pycache__), build output
+# (dist, build) and hidden directories (dotted names, e.g. .git). These are
+# skipped silently by design and do NOT mark the scan incomplete; a clean gate
+# therefore attests only scanned content and cannot attest excluded areas.
 SKIP_DIRS = {
     "node_modules", "__pycache__", "venv", "env", "dist", "build", "site-packages",
 }
@@ -41,10 +46,16 @@ PASTE_END_MARKER = "END"
 
 
 # Collects the code inputs we loaded plus any warnings about problems.
+# `incomplete` is structured scan-completeness status (not warning-text
+# matching): True when any requested input was missing, unreadable,
+# skipped (oversized/binary/empty) or a directory walk failed, even if
+# other inputs scanned fine. Benign informational warnings such as the
+# successful Latin-1 fallback leave it False.
 @dataclass
 class LoadResult:
     inputs: list = field(default_factory=list)
     warnings: list = field(default_factory=list)
+    incomplete: bool = False
 
 
 def configured_max_bytes() -> int:
@@ -119,33 +130,40 @@ def read_file(path, result: LoadResult, language: str | None = None,
         size = os.path.getsize(path)
     except OSError as exc:
         result.warnings.append(f"{path}: cannot read ({exc.strerror or exc})")
+        result.incomplete = True
         return
     # Skip oversized files to limit memory use.
     if size > max_bytes:
         result.warnings.append(f"{path}: skipped, larger than {max_bytes:,} bytes")
+        result.incomplete = True
         return
     # Read raw bytes first so we can inspect the file before decoding it.
     try:
         raw = path.read_bytes()
     except OSError as exc:
         result.warnings.append(f"{path}: cannot read ({exc.strerror or exc})")
+        result.incomplete = True
         return
     # Reject obvious binaries before any decoding is attempted.
     if b"\x00" in raw[:2048]:
         # a NUL in the header is the cheapest binary-file signal
         result.warnings.append(f"{path}: skipped, looks like a binary file")
+        result.incomplete = True
         return
     # Decode as UTF-8 first, which also strips a BOM if present.
     try:
         text = raw.decode("utf-8-sig")
     except UnicodeDecodeError:
-        # latin-1 decodes any byte sequence, so the file is still scannable
+        # latin-1 decodes any byte sequence, so the file is still scannable.
+        # Benign informational fallback: the content IS scanned, so the scan
+        # stays complete.
         text = raw.decode("latin-1")
         result.warnings.append(f"{path}: not valid UTF-8, read as Latin-1")
     text = normalise_text(text)
     # Warn and skip files that hold nothing but whitespace.
     if not text.strip():
         result.warnings.append(f"{path}: skipped, file is empty")
+        result.incomplete = True
         return
     # Store the parsed snippet so the caller can scan it later.
     result.inputs.append(from_text(text, name=str(path), language=language))
@@ -153,26 +171,71 @@ def read_file(path, result: LoadResult, language: str | None = None,
 
 def walk_directory(root, result: LoadResult, language: str | None = None,
                    max_bytes: int | None = None) -> None:
-    """Read every supported source file below ``root`` (sorted, so output is stable)."""
+    """Read every supported source file below ``root`` (sorted, so output is stable).
+
+    Only files whose extension maps to a known language are scanned; other
+    extensions are intentionally ignored (no warning, scan stays complete).
+    Hidden directories (dotted names) and SKIP_DIRS entries are intentionally
+    excluded by design (no warning, scan stays complete). Symlinked
+    subdirectories are never followed (followlinks=False, so no cycles); each
+    one not descended into is reported as a warning and marks the scan
+    incomplete, because linked files were not scanned.
+    """
     found = 0
 
     # os.walk drops listing errors unless given an onerror hook; surface them as warnings.
     def record_walk_error(exc: OSError) -> None:
         path = exc.filename or root
         result.warnings.append(f"{path}: cannot list directory ({exc.strerror or exc})")
+        result.incomplete = True
+
+    def _is_symlink_dir(current: str, name: str) -> bool:
+        try:
+            return os.path.islink(os.path.join(current, name))
+        except (OSError, ValueError):
+            return False
 
     # Walk the tree, skipping dependency, cache, and hidden directories.
-    for current, dirs, files in os.walk(root, onerror=record_walk_error):
-        # prune skipped/dotted dirs in place so os.walk never descends into them
-        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not d.startswith("."))
+    # Never follow symlinked directories (followlinks=False, so no loop risk).
+    for current, dirs, files in os.walk(root, onerror=record_walk_error, followlinks=False):
+        # Flag symlinked subdirectories that will not be descended into.
+        # Intentionally excluded names (SKIP_DIRS / dotted) stay silent and
+        # complete; only real requested content skipped via symlinks is
+        # incomplete.
+        for dname in list(dirs):
+            if dname in SKIP_DIRS or dname.startswith("."):
+                continue
+            if _is_symlink_dir(current, dname):
+                full = os.path.join(current, dname)
+                result.warnings.append(
+                    f"{full}: skipped symlinked directory, not descended into "
+                    f"(symlinks are never followed, linked files were not scanned)"
+                )
+                result.incomplete = True
+        # prune skipped/dotted dirs and symlinked dirs in place so os.walk
+        # never descends into them (symlinks already excluded above).
+        dirs[:] = sorted(
+            d for d in dirs
+            if d not in SKIP_DIRS and not d.startswith(".")
+            and not _is_symlink_dir(current, d)
+        )
         for name in sorted(files):
+            full = Path(current) / name
+            # os.walk places dangling directory links among files. They may
+            # have any extension, so detect them before extension filtering.
+            if full.is_symlink() and not full.exists():
+                if name not in SKIP_DIRS and not name.startswith("."):
+                    result.warnings.append(f"{full}: skipped dangling symlink")
+                    result.incomplete = True
+                continue
             # Only read files whose extension maps to a known language.
             if Path(name).suffix.lower() in EXTENSION_LANGUAGES:
-                read_file(Path(current) / name, result, language, max_bytes)
+                read_file(full, result, language, max_bytes)
                 found += 1
     # Report it when the directory held no recognizable source files.
     if found == 0:
         result.warnings.append(f"{root}: no supported source files found")
+        result.incomplete = True
 
 
 # Read code piped in from standard input, e.g. `cat app.py | scanner`.
@@ -185,11 +248,13 @@ def read_stdin(result: LoadResult, language: str | None = None) -> None:
         raw_text = sys.stdin.read()
     except UnicodeDecodeError:
         result.warnings.append("<stdin>: could not decode input as text")
+        result.incomplete = True
         return
     text = normalise_text(raw_text)
     # Warn when stdin produced no code at all.
     if not text.strip():
         result.warnings.append("<stdin>: nothing was received")
+        result.incomplete = True
         return
     # Store the snippet under a recognizable <stdin> name.
     result.inputs.append(from_text(text, name="<stdin>", language=language))
@@ -213,6 +278,7 @@ def read_paste(result: LoadResult, language: str | None = None) -> None:
     # Warn when the paste contained no code.
     if not text.strip():
         result.warnings.append("<pasted>: nothing was pasted")
+        result.incomplete = True
         return
     # Store the pasted snippet under a <pasted> name.
     result.inputs.append(from_text(text, name="<pasted>", language=language))
@@ -229,8 +295,10 @@ def load_inputs(paths=(), use_stdin: bool = False, paste: bool = False,
         elif os.path.isfile(item):
             read_file(item, result, language, max_bytes)
         else:
-            # Missing paths become warnings instead of hard failures.
+            # Missing paths are requested but unscanned: mark incomplete
+            # even when other inputs succeed.
             result.warnings.append(f"{item}: no such file or directory")
+            result.incomplete = True
     # Optionally fold in piped stdin and an interactive paste.
     if use_stdin:
         read_stdin(result, language)
