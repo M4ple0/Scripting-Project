@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from core.models import CodeInput, Finding
 
-from .base import C, JS, PHP, PY, Rule, run_rules
+from .base import C, GO, JAVA, JS, PHP, PY, RUBY, Rule, run_rules
 
 NAME = "command_injection"
 DESCRIPTION = "Shell commands that include variable or user-controlled text"
@@ -43,6 +43,29 @@ RULES = [
         pattern=r"""(?<![\w.>:])(?:system|popen)\s*\(\s*(?!")""",
         message="A shell command is passed to system()/popen() as a variable.",
         recommendation="Use execve()/execvp() with an argument vector and validate every argument.",
+    ),
+    Rule(
+        id="CMD006", title="Node spawn/execFile with shell: true", severity="high", cwe="CWE-78",
+        languages=JS,
+        pattern=r"""\b(?:spawn|spawnSync|execFile|execFileSync)\s*\(.*\bshell\s*:\s*(?:true|["'][^"']+["'])""",
+        message="Enabling shell mode in spawn/execFile exposes arguments to shell metacharacter injection.",
+        recommendation="Keep shell: false (the default) and pass command arguments as an array.",
+    ),
+    Rule(
+        id="CMD007", title="Python pty.spawn / os.exec* / os.spawn* with dynamic input", severity="high",
+        cwe="CWE-78", languages=PY,
+        pattern=r"""\b(?:pty\.spawn|os\.(?:execl|execle|execlp|execlpe|execv|execve|execvp|execvpe|spawnl|spawnlp|spawnv|spawnvp))\s*\(\s*(?!["'][^"'{%]*["']\s*\))""",
+        message="Process execution with dynamic arguments can let attackers control the binary or flags.",
+        recommendation="Validate executable paths against an allow-list and use subprocess.run([...], shell=False).",
+    ),
+    Rule(
+        id="CMD008", title="Java / Go / Ruby shell command execution with dynamic data", severity="high",
+        cwe="CWE-78", languages=JAVA + GO + RUBY,
+        pattern=(r"""\bRuntime\.getRuntime\(\)\.exec\s*\(.*(?:\+|[A-Za-z_]\w*\s*\))"""
+                 r"""|\bexec\.Command\s*\(\s*["'](?:sh|bash|cmd|powershell)["']\s*,\s*["'](?:-c|/c)["']"""
+                 r"""|\b(?:system|exec)\s*\(\s*"[^"]*#\{|`[^`]*#\{"""),
+        message="Executing commands through a shell or concatenated string allows arbitrary command injection.",
+        recommendation="Invoke executables directly with separate argument arrays and validate untrusted inputs.",
     ),
 ]
 

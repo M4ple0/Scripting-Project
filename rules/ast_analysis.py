@@ -53,19 +53,49 @@ RULES = [
         message="Input that a user controls is rendered as a template or marked as safe HTML.",
         recommendation="Render fixed templates with escaped variables and avoid Markup() on user input.",
     ),
+    Rule(
+        id="AST008", title="Untrusted data reaches an HTTP redirect (data-flow confirmed)",
+        severity="medium", cwe="CWE-601", languages=PY, pattern="",
+        message="Input that a user controls chooses the redirect destination URL.",
+        recommendation="Allow only relative local paths or validate destination hosts against an explicit allow-list.",
+    ),
+    Rule(
+        id="AST009", title="Untrusted data reaches an XML parser (data-flow confirmed)",
+        severity="high", cwe="CWE-611", languages=PY, pattern="",
+        message="Input that a user controls is parsed with a standard XML parser vulnerable to XXE / entity expansion.",
+        recommendation="Use defusedxml (e.g. defusedxml.ElementTree) or disable DTDs and entity expansion.",
+    ),
+    Rule(
+        id="AST010", title="Untrusted data reaches dynamic module import (data-flow confirmed)",
+        severity="high", cwe="CWE-94", languages=PY, pattern="",
+        message="Input that a user controls chooses which Python module is dynamically imported.",
+        recommendation="Map user selections through a fixed allow-list dictionary instead of passing input to import functions.",
+    ),
+    Rule(
+        id="AST011", title="Untrusted data reaches a regular expression pattern (data-flow confirmed)",
+        severity="medium", cwe="CWE-1333", languages=PY, pattern="",
+        message="Input that a user controls is compiled or executed as a regex pattern, risking ReDoS.",
+        recommendation="Escape literal search input with re.escape() or restrict patterns to a safe allow-list.",
+    ),
+    Rule(
+        id="AST012", title="Untrusted data reaches an archive or file-copy/permission sink (data-flow confirmed)",
+        severity="medium", cwe="CWE-22", languages=PY, pattern="",
+        message="Input that a user controls reaches a file copy/move/chmod or archive operation.",
+        recommendation="Sanitize filenames with os.path.basename() / secure_filename() and verify the resolved path stays inside the base directory.",
+    ),
 ]
 RULES_BY_ID = {rule.id: rule for rule in RULES}
 
 SOURCE_CALLS = {"input", "raw_input", "sys.stdin.read", "sys.stdin.readline", "sys.stdin.readlines",
-                "os.getenv", "os.environ.get"}
+                "os.getenv", "os.environ.get", "click.prompt", "getpass.getpass"}
 SOURCE_NAMES = {"sys.argv", "os.environ", "sys.stdin"}
 REQUEST_ATTRS = {"args", "form", "values", "json", "data", "cookies", "headers", "files",
-                 "view_args", "query_string", "GET", "POST", "COOKIES", "META", "body",
-                 "get_json", "get_data"}
+                 "view_args", "query_string", "query_params", "path_params", "GET", "POST",
+                 "COOKIES", "META", "body", "get_json", "get_data"}
 ROUTE_DECORATORS = {"route", "get", "post", "put", "delete", "patch"}
 
 CLEANING_CALLS = {"int", "float", "bool", "len", "abs", "round", "quote", "escape", "basename",
-                  "secure_filename", "isinstance", "hash"}
+                  "secure_filename", "isinstance", "hash", "escape_filter_chars"}
 CLEANING_METHODS = {"isdigit", "isalpha", "isalnum", "isnumeric", "startswith", "endswith",
                     "count", "index", "find"}
 PASSING_CALLS = {"str", "repr", "list", "tuple", "set", "dict", "sorted", "reversed", "bytes",
@@ -81,6 +111,7 @@ SHELL_CALLS = {"subprocess.run", "subprocess.call", "subprocess.Popen", "subproc
 SINKS = {
     "os.system": ("AST001", 0, ("command",)),
     "os.popen": ("AST001", 0, ("command",)),
+    "pty.spawn": ("AST001", 0, ("argv",)),
     "subprocess.getoutput": ("AST001", 0, ("cmd",)),
     "subprocess.getstatusoutput": ("AST001", 0, ("cmd",)),
     "eval": ("AST002", 0, ("expression",)),
@@ -90,13 +121,35 @@ SINKS = {
     "os.remove": ("AST004", 0, ("path",)),
     "os.unlink": ("AST004", 0, ("path",)),
     "shutil.rmtree": ("AST004", 0, ("path",)),
+    "shutil.copy": ("AST012", 0, ("src", "dst")),
+    "shutil.copy2": ("AST012", 0, ("src", "dst")),
+    "shutil.move": ("AST012", 0, ("src", "dst")),
+    "os.rename": ("AST012", 0, ("src", "dst")),
+    "os.replace": ("AST012", 0, ("src", "dst")),
+    "os.chmod": ("AST012", 0, ("path",)),
+    "tarfile.open": ("AST012", 0, ("name",)),
+    "zipfile.ZipFile": ("AST012", 0, ("file",)),
     "pickle.load": ("AST005", 0, ("file",)),
     "pickle.loads": ("AST005", 0, ("data",)),
     "marshal.loads": ("AST005", 0, ("data",)),
     "jsonpickle.decode": ("AST005", 0, ("string",)),
+    "cloudpickle.loads": ("AST005", 0, ("data",)),
     "yaml.load": ("AST005", 0, ("stream",)),
     "yaml.unsafe_load": ("AST005", 0, ("stream",)),
     "requests.request": ("AST006", 1, ("url",)),
+    "jinja2.Template": ("AST007", 0, ("source",)),
+    "xml.etree.ElementTree.fromstring": ("AST009", 0, ("text",)),
+    "xml.etree.ElementTree.parse": ("AST009", 0, ("source",)),
+    "xml.dom.minidom.parseString": ("AST009", 0, ("string",)),
+    "xml.dom.minidom.parse": ("AST009", 0, ("file",)),
+    "lxml.etree.fromstring": ("AST009", 0, ("text",)),
+    "__import__": ("AST010", 0, ("name",)),
+    "importlib.import_module": ("AST010", 0, ("name",)),
+    "re.compile": ("AST011", 0, ("pattern",)),
+    "re.search": ("AST011", 0, ("pattern",)),
+    "re.match": ("AST011", 0, ("pattern",)),
+    "re.findall": ("AST011", 0, ("pattern",)),
+    "re.sub": ("AST011", 0, ("pattern",)),
 }
 for _verb in ("get", "post", "put", "patch", "delete", "head", "options"):
     SINKS[f"requests.{_verb}"] = ("AST006", 0, ("url",))
@@ -105,6 +158,9 @@ for _verb in ("get", "post", "put", "patch", "delete", "head", "options"):
 LAST_SEGMENT_SINKS = {
     "render_template_string": ("AST007", 0, ("source", "template_string")),
     "Markup": ("AST007", 0, ("markup",)),
+    "mark_safe": ("AST007", 0, ("s",)),
+    "redirect": ("AST008", 0, ("location", "to")),
+    "HttpResponseRedirect": ("AST008", 0, ("redirect_to",)),
     "send_file": ("AST004", 0, ("path_or_file",)),
     "send_from_directory": ("AST004", 1, ("path",)),
     "urlopen": ("AST006", 0, ("url",)),

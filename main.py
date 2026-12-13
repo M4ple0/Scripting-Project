@@ -240,18 +240,6 @@ def kilobytes_to_bytes(text):
         return None
 
 
-def probability(text):
-    try:
-        value = float(text)
-    except ValueError:
-        raise argparse.ArgumentTypeError(f"{text!r} is not a number")
-    # NaN, inf and anything outside the inclusive 0..1 range is not a probability
-    if not math.isfinite(value) or not 0.0 <= value <= 1.0:
-        raise argparse.ArgumentTypeError(
-            f"{text!r} is not a probability in the inclusive range 0 to 1")
-    return value
-
-
 def python_version_text() -> str:
     return ".".join(str(part) for part in sys.version_info[:3])
 
@@ -689,13 +677,28 @@ def cmd_rules(args) -> int:
     return 0
 
 
+def cmd_menu(args) -> int:
+    from ui.menu import run_menu
+
+    return run_menu(skip_intro=getattr(args, "no_intro", False))
+
+
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="main.py", description=__doc__,
-                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(
+        prog="main.py",
+        description="Script Kitty — local rule-based and AST secure code scanner.\n"
+                    "Run without arguments in a terminal to launch the interactive cat menu.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     parser.add_argument("--version", action="version",
                         version=f"%(prog)s {VERSION} (python {python_version_text()})")
-    sub = parser.add_subparsers(dest="command", required=True)
+    sub = parser.add_subparsers(dest="command", required=False)
     # each subparser stores its handler in args.func; main() dispatches on it
+
+    menu_p = sub.add_parser("menu", help="launch the interactive Script Kitty terminal menu")
+    menu_p.add_argument("--no-intro", action="store_true",
+                        help="skip the startup cat loading animation")
+    menu_p.set_defaults(func=cmd_menu)
 
     read = sub.add_parser("read", help="step 1: take input and show how it was parsed")
     add_input_args(read)
@@ -736,7 +739,13 @@ def main(argv=None) -> int:
         print(f"error: Python {needed} or newer is required, this is {python_version_text()}",
               file=sys.stderr)
         return 2
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.command is None:
+        if sys.stdin.isatty() and sys.stdout.isatty():
+            return cmd_menu(args)
+        parser.print_help(sys.stderr)
+        return 2
     return args.func(args)
 
 

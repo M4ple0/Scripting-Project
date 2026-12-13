@@ -7,12 +7,14 @@ The command-line scanner reads source files, runs security rules, and produces t
 
 | Step | Command | What it does |
 |------|---------|--------------|
+| 0. Menu | `python main.py` (or `python main.py menu`) | Launches the interactive Script Kitty terminal menu with startup cat animation |
 | 1. Input | `python main.py read <paths>` | Takes files, folders, stdin or pasted code and shows how it was parsed |
 | 2. Rules | `python main.py rules <paths>` | Runs the small rule scripts and reports findings with line, CWE, risk and fix |
 
 ## Quick start
 
 ```bash
+python main.py                        # interactive Script Kitty menu
 python main.py read samples --chunks
 python main.py rules samples/vulnerable_app.py
 python main.py rules samples --min-severity high --format json
@@ -172,7 +174,10 @@ traceback, like all other config failures.
 ## How it is laid out
 
 ```
-main.py                 command line entry point
+main.py                 command line entry point (launches interactive menu when run with no args)
+ui/
+  kitty_art.py          UTF-8 half-block pixel-art tuxedo cat, yarn animation, and banner
+  menu.py               interactive terminal menu, startup loading animation, scrollable viewer
 core/
   input_handler.py      step 1: files / folders / stdin / paste, language detection, warnings
   chunker.py            splits code into review-sized chunks

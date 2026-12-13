@@ -46,6 +46,35 @@ RULES = [
         message="SSLv2/3 and TLS 1.0/1.1 have known weaknesses and are deprecated.",
         recommendation="Require TLS 1.2 or newer (ssl.create_default_context() does this).",
     ),
+    Rule(
+        id="CRY006", title="Hardcoded cryptographic IV, nonce, or salt", severity="high", cwe="CWE-329",
+        languages=ANY,
+        pattern=r"""(?i)(?:\b\w*_(?:iv|nonce|salt)|\b(?:iv|nonce|salt))\s*[:=]\s*(?:b?["'][^"']{4,}["']|Buffer\.from\s*\(\s*["'][^"']{4,}["']|bytes\.fromhex\s*\(\s*["'][0-9a-f]{8,}["'])""",
+        message="Reusing a static IV, nonce, or salt breaks semantic security and can leak plaintext or keys.",
+        recommendation="Generate a fresh cryptographic random IV/nonce/salt per operation (os.urandom / crypto.randomBytes).",
+    ),
+    Rule(
+        id="CRY007", title="Unauthenticated CBC cipher mode", severity="medium", cwe="CWE-327", languages=ANY,
+        pattern=r"""(?i)\bMODE_CBC\b|\baes-\d{3}-cbc\b|AES/CBC/PKCS5Padding""",
+        message="CBC mode without integrity authentication (Encrypt-then-MAC) is vulnerable to padding-oracle and tampering attacks.",
+        recommendation="Prefer authenticated encryption such as AES-GCM or ChaCha20-Poly1305.",
+    ),
+    Rule(
+        id="CRY008", title="Weak password-derivation iteration count", severity="medium", cwe="CWE-916",
+        languages=ANY,
+        pattern=(r"""(?i)\bpbkdf2(?:_hmac|Sync)?\s*\(.*,\s*(?:[1-9]\d{0,4})\s*(?:[,)])"""
+                 r"""|\biterations\s*=\s*(?:[1-9]\d{0,4})\b|\bbcrypt\.gensalt\s*\(\s*(?:rounds\s*=\s*)?[4-9]\b"""),
+        message="Too few KDF iterations/rounds make offline password cracking dramatically faster.",
+        recommendation="Use Argon2id, or PBKDF2-SHA256 with >= 600,000 iterations, or bcrypt with cost >= 12.",
+    ),
+    Rule(
+        id="CRY009", title="Cleartext network protocol (FTP / Telnet / HTTP API)", severity="medium",
+        cwe="CWE-319", languages=ANY,
+        pattern=(r"""(?i)["'](?:ftp|telnet)://[^"']+["']"""
+                 r"""|["']http://(?!(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|example\.(?:com|org|net)|schemas\.|www\.w3\.org))[^"'\s]*(?:api|auth|login|token|oauth|admin|bank|pay)[^"'\s]*["']"""),
+        message="Sensitive traffic over cleartext HTTP, FTP, or Telnet can be intercepted or modified in transit.",
+        recommendation="Use HTTPS, SFTP, or SSH for all network communication carrying credentials or sensitive data.",
+    ),
 ]
 
 

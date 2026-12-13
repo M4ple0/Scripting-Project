@@ -5,10 +5,10 @@ import re
 
 from core.models import CodeInput, Finding
 
-from .base import ANY, C, JS, PY, SUPPRESSION, Rule, is_comment, make_finding, run_rules
+from .base import ANY, C, JAVA, JS, PY, SUPPRESSION, Rule, is_comment, make_finding, run_rules
 
 NAME = "error_handling"
-DESCRIPTION = "Bare/empty except blocks, calls without timeouts, unchecked malloc, asserts used as checks"
+DESCRIPTION = "Bare/empty except blocks, calls without timeouts, unchecked malloc, stack trace leaks"
 
 RULES = [
     Rule(
@@ -24,14 +24,14 @@ RULES = [
         recommendation="Log the error and either handle it properly or let it propagate.",
     ),
     Rule(
-        id="ERR003", title="Empty catch block", severity="medium", cwe="CWE-390", languages=JS,
-        pattern=r"""\bcatch\s*(?:\(\s*\w*\s*\))?\s*\{\s*\}""",
+        id="ERR003", title="Empty catch block", severity="medium", cwe="CWE-390", languages=JS + JAVA,
+        pattern=r"""\bcatch\s*(?:\([^)]*\))?\s*\{\s*\}""",
         message="The catch block is empty, so errors disappear without a trace.",
         recommendation="Log or handle the error, or remove the try/catch if it is not needed.",
     ),
     Rule(
         id="ERR004", title="HTTP request without a timeout", severity="low", cwe="CWE-400", languages=PY,
-        pattern=r"""\brequests\.(?:get|post|put|delete|head|patch|request)\s*\(""",
+        pattern=r"""\b(?:requests|httpx)\.(?:get|post|put|delete|head|patch|request)\s*\(|\burllib\.request\.urlopen\s*\(""",
         exclude=r"""\btimeout\s*=""",
         message="Without a timeout the program can hang forever on a slow or malicious server.",
         recommendation="Pass timeout=<seconds> to every network call.",
@@ -48,6 +48,14 @@ RULES = [
         pattern=r"""^\s*assert\b.*(?:request|user_input|input\(|password|auth|permission|is_admin)""",
         message="assert statements are removed when Python runs with -O, so the check vanishes.",
         recommendation="Use an explicit if-statement that raises an exception.",
+    ),
+    Rule(
+        id="ERR007", title="Detailed stack trace returned to client", severity="medium", cwe="CWE-209",
+        languages=ANY,
+        pattern=(r"""\b(?:return|res\.send|res\.json|echo)\b.*(?:\btraceback\.format_exc\s*\(|\berr\.stack\b|\bgetTraceAsString\s*\()"""
+                 r"""|\bdisplay_errors["']?\s*,\s*["']?(?:1|on|true)["']?"""),
+        message="Exposing raw stack traces leaks internal paths, library versions, and implementation details to attackers.",
+        recommendation="Log detailed errors server-side and return a generic error message with a correlation ID to clients.",
     ),
 ]
 
