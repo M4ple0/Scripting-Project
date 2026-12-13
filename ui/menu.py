@@ -7,6 +7,7 @@ scanning/pasting/inspection workflows, and a built-in scrollable report viewer.
 from __future__ import annotations
 
 from contextlib import contextmanager
+import json
 import math
 import os
 import re
@@ -27,7 +28,8 @@ from core.input_handler import (
 )
 from core.models import SEVERITIES, SEVERITY_RANK
 from core.report import format_json, format_text
-from rules.engine import analyze_many, list_rules, load_rules
+from rules.engine import analyze_many, analyze_many_with_status, list_rules, load_rules
+import main as cli
 
 from .kitty_art import (
     H,
@@ -272,24 +274,13 @@ def _clip_ansi(line: str, max_cols: int) -> str:
     return "".join(out)
 
 
-def _output_matches_input(output_path: str, inputs) -> bool:
-    """Prevent overwriting one of the source files that was just scanned."""
-    resolved_out = os.path.realpath(os.path.abspath(output_path))
-    for code in inputs:
-        if code.name.startswith("<") and code.name.endswith(">"):
-            continue
-        resolved_in = os.path.realpath(os.path.abspath(code.name))
-        try:
-            if os.path.samefile(resolved_out, resolved_in):
-                return True
-        except OSError:
-            if os.path.normcase(resolved_out) == os.path.normcase(resolved_in):
-                return True
-    return False
-
-
-def _save_report_file(text: str, path: str, inputs) -> tuple[bool, str]:
-    if inputs and _output_matches_input(path, inputs):
+def _save_report_file(text: str, path: str, inputs, *, requested_paths=(), config_path=None) -> tuple[bool, str]:
+    # Recheck at save time: the filesystem may have changed since scanning.
+    if config_path is not None and cli.output_matches_config(path, config_path):
+        return False, f"Cannot overwrite config file '{path}'. Pick another path."
+    # Unlike the CLI, the menu treats '-' as a literal filename, not stdin.
+    literal_dash = "-" in requested_paths and cli.output_matches_config(path, "-")
+    if (inputs and cli.output_matches_input(path, inputs)) or literal_dash or cli.output_matches_requested_paths(path, requested_paths):
         return False, f"Cannot overwrite input file '{path}'. Pick another path."
     folder = os.path.dirname(os.path.abspath(path))
     if not os.path.isdir(folder):
@@ -501,7 +492,7 @@ def _parse_kb_to_bytes(text: str) -> int | None:
         limit = float(text) * 1024
     except ValueError:
         return None
-    if not math.isfinite(limit) or limit <= 0:
+    if not math.isfinite(limit) or limit < 1:
         return None
     return int(limit)
 
@@ -574,6 +565,10 @@ def _parse_scan_command(raw: str, state: MenuState) -> dict:
     language = state.language_value
     max_bytes = state.max_bytes_value
     output_path: str | None = None
+    explicit = set()
+    config_path = None
+    no_color = False
+    fail_on = None
     paths: list[str] = []
     valid_langs = sorted(set(EXTENSION_LANGUAGES.values()))
 
@@ -587,6 +582,7 @@ def _parse_scan_command(raw: str, state: MenuState) -> dict:
             if val not in SEVERITIES:
                 return {"action": "error", "message": f"Invalid severity '{val}'. Choose: {', '.join(SEVERITIES)}"}
             min_severity = val
+            explicit.add("min_severity")
             i += 2
         elif tok == "--format":
             if i + 1 >= len(tokens):
@@ -595,10 +591,12 @@ def _parse_scan_command(raw: str, state: MenuState) -> dict:
             if val not in ("text", "json"):
                 return {"action": "error", "message": f"Invalid format '{val}'. Choose: text or json."}
             report_format = 1 if val == "json" else 0
+            explicit.add("format")
             i += 2
         elif tok == "--language":
             if i + 1 >= len(tokens):
                 return {"action": "error", "message": "--language needs a language: " + ", ".join(valid_langs)}
+            explicit.add("language")
             val = tokens[i + 1].lower()
             if val == "auto":
                 language = None
@@ -614,7 +612,23 @@ def _parse_scan_command(raw: str, state: MenuState) -> dict:
             if parsed is None:
                 return {"action": "error", "message": f"--max-kb needs a positive number, got '{tokens[i + 1]}'."}
             max_bytes = parsed
+            explicit.add("max_kb")
             i += 2
+        elif tok == "--config":
+            if i + 1 >= len(tokens):
+                return {"action": "error", "message": "--config needs a policy file path."}
+            config_path = tokens[i + 1]
+            i += 2
+        elif tok == "--fail-on":
+            if i + 1 >= len(tokens) or tokens[i + 1].lower() not in SEVERITIES:
+                return {"action": "error", "message": "--fail-on needs a severity: " + ", ".join(SEVERITIES)}
+            fail_on = tokens[i + 1].lower()
+            explicit.add("fail_on")
+            i += 2
+        elif tok == "--no-color":
+            no_color = True
+            explicit.add("no_color")
+            i += 1
         elif tok in ("--output", "-o"):
             if i + 1 >= len(tokens):
                 return {"action": "error", "message": f"{tok} needs a destination file path (e.g. --output report.txt)."}
@@ -625,7 +639,7 @@ def _parse_scan_command(raw: str, state: MenuState) -> dict:
                 "action": "error",
                 "message": (
                     f"Unknown option '{tok}'. Supported flags: "
-                    "--min-severity, --format, --language, --max-kb, --output."
+                    "--config, --min-severity, --format, --language, --max-kb, --fail-on, --no-color, --output."
                 ),
             }
         else:
@@ -634,6 +648,25 @@ def _parse_scan_command(raw: str, state: MenuState) -> dict:
 
     if not paths:
         paths = _default_paths(state)
+
+    # Validate the entire policy even when explicit flags override fields.
+    if config_path is not None:
+        try:
+            config = cli.load_policy_config(config_path)
+        except cli.ConfigError as exc:
+            return {"action": "error", "message": str(exc)}
+        if "min_severity" in config and "min_severity" not in explicit:
+            min_severity = config["min_severity"]
+        if "format" in config and "format" not in explicit:
+            report_format = int(config["format"] == "json")
+        if "language" in config and "language" not in explicit:
+            language = config["language"]
+        if "max_kb" in config and "max_kb" not in explicit:
+            max_bytes = None if config["max_kb"] is None else cli.kilobytes_to_bytes(config["max_kb"])
+        if "no_color" in config and "no_color" not in explicit:
+            no_color = config["no_color"]
+        if "fail_on" in config and "fail_on" not in explicit:
+            fail_on = config["fail_on"]
 
     return {
         "action": "scan",
@@ -644,6 +677,9 @@ def _parse_scan_command(raw: str, state: MenuState) -> dict:
         "language": language,
         "max_bytes": max_bytes,
         "output_path": output_path,
+        "config_path": config_path,
+        "no_color": no_color,
+        "fail_on": fail_on,
     }
 
 
@@ -808,6 +844,32 @@ def _scrollable_view(
 # --------------------------------------------------------------------------
 # Project feature screens
 # --------------------------------------------------------------------------
+def _policy_gate(load_result, all_findings, threshold):
+    if not threshold:
+        return None
+    if load_result.incomplete or not load_result.inputs:
+        status = "INCOMPLETE"
+    elif any(SEVERITY_RANK[f.severity] >= SEVERITY_RANK[threshold] for f in all_findings):
+        status = "FAIL"
+    else:
+        status = "PASS"
+    return {"status": status, "threshold": threshold}
+
+
+def _menu_report(findings, load_result, report_format, gate, *, color=False):
+    if report_format == 1:
+        report = format_json(findings, len(load_result.inputs))
+        if gate is not None:
+            data = json.loads(report)
+            data["policy_gate"] = gate
+            report = json.dumps(data, indent=2)
+        return report
+    report = format_text(findings, len(load_result.inputs), color=color)
+    if gate is not None:
+        report = f"Policy gate: {gate['status']} (threshold: {gate['threshold']})\n\n{report}"
+    return report
+
+
 def _show_scan_results(
     session: _TerminalSession,
     state: MenuState,
@@ -818,14 +880,17 @@ def _show_scan_results(
     min_severity: str | None = None,
     initial_format: int | None = None,
     saved_notice: tuple[bool, str] | None = None,
+    requested_paths=(),
+    config_path=None,
+    options=None,
+    all_findings=None,
 ) -> None:
     fmt = [state.report_format if initial_format is None else initial_format]  # 0=text, 1=json
     sev_label = min_severity or state.severity_name
+    gate = _policy_gate(load_result, all_findings or [], (options or {}).get('fail_on'))
 
     def build_report(color: bool) -> str:
-        if fmt[0] == 1:
-            return format_json(findings, len(load_result.inputs))
-        return format_text(findings, len(load_result.inputs), color=color)
+        return _menu_report(findings, load_result, fmt[0], gate, color=color)
 
     def get_lines() -> list[str]:
         lines: list[str] = []
@@ -838,18 +903,31 @@ def _show_scan_results(
                 lines.append(fg(WARN_COL) + f"warning: {warn}" + RESET)
             lines.append("")
         mode_tag = "JSON" if fmt[0] == 1 else "Text"
-        meta = (
-            f"Target: {source_label}   ·   Min severity: {sev_label}"
-            f"   ·   Format: {mode_tag}"
-        )
-        lines.append(fg(TEXT_DIM) + meta + RESET)
+        lines.append(fg(TEXT_DIM) + f"Target: {source_label}" + RESET)
+        lines.append(fg(TEXT_DIM) + f"Min severity: {sev_label} · Format: {mode_tag}" + RESET)
+        if options is not None:
+            lines.append(f"Policy: {config_path if config_path is not None else '(none)'}")
+            lines.append(f"Language: {options['language'] or 'auto'} · Max bytes: {options['max_bytes'] if options['max_bytes'] is not None else MAX_FILE_BYTES}")
+            lines.append(f"No color: {options['no_color']} · Fail on: {options['fail_on'] or 'none'}")
+            threshold = options['fail_on']
+            if gate is not None:
+                if gate['status'] == 'INCOMPLETE':
+                    lines.append("Gate: INCOMPLETE — no verdict; scan or analysis was incomplete.")
+                else:
+                    gated = [f for f in (all_findings or []) if SEVERITY_RANK[f.severity] >= SEVERITY_RANK[threshold]]
+                    visible = [f for f in findings if SEVERITY_RANK[f.severity] >= SEVERITY_RANK[threshold]]
+                    if gated:
+                        lines.append(f"Gate: FAIL — {len(gated)} finding(s) at/above {threshold}; {len(gated) - len(visible)} hidden by filter.")
+                    else:
+                        lines.append(f"Gate: PASS — no findings at/above {threshold}.")
+                lines.append("Menu gate is informational; use CLI rules for CI exit status.")
         lines.append(
             fg(TEXT_MUTED)
             + "What you can do:  f toggle Text/JSON  ·  s save report to file  ·  ↑/↓ scroll  ·  q back"
             + RESET
         )
         lines.append("")
-        lines.extend(build_report(color=(fmt[0] == 0)).splitlines())
+        lines.extend(build_report(color=(fmt[0] == 0 and not (options or {}).get('no_color', False))).splitlines())
         return lines
 
     def handle_key(key: str, sess: _TerminalSession):
@@ -874,7 +952,8 @@ def _show_scan_results(
             clear()
             if not out_path:
                 return False, "Save cancelled."
-            return _save_report_file(build_report(color=False), out_path, load_result.inputs)
+            return _save_report_file(build_report(color=False), out_path, load_result.inputs,
+                                     requested_paths=requested_paths, config_path=config_path)
         return None
 
     _scrollable_view(
@@ -902,6 +981,9 @@ def _screen_scan_path(session: _TerminalSession, state: MenuState) -> None:
             _cmd_line("--format <text|json>", "Output report in text or json format"),
             _cmd_line("--language <lang>", "Force language (python, javascript, c, php, ...) or auto"),
             _cmd_line("--max-kb <number>", "Skip files larger than N kilobytes"),
+            _cmd_line("--config <file>", "Use an explicit JSON policy file"),
+            _cmd_line("--fail-on <severity>", "Show an informational gate result"),
+            _cmd_line("--no-color", "Disable report colors"),
             _cmd_line("--output <file>", "Save the report straight to a file (alias: -o)"),
             _cmd_line("ls [folder]", "List folders and scannable source files"),
             _cmd_line("rules", "Browse all active security rules"),
@@ -963,14 +1045,18 @@ def _screen_scan_path(session: _TerminalSession, state: MenuState) -> None:
                 max_bytes=max_bytes,
             )
             if not loaded.inputs:
-                return loaded, []
+                return loaded, [], []
             update_status(f"Scanning {len(loaded.inputs)} input(s) with rules & AST…")
             min_rank = SEVERITY_RANK[min_severity]
-            found = [f for f in analyze_many(loaded.inputs) if SEVERITY_RANK[f.severity] >= min_rank]
+            all_found, analysis_incomplete = analyze_many_with_status(loaded.inputs)
+            if analysis_incomplete:
+                loaded.incomplete = True
+                loaded.warnings.append("Incomplete analysis: one or more rule scripts failed or were skipped.")
+            found = [f for f in all_found if SEVERITY_RANK[f.severity] >= min_rank]
             update_status(f"Done! {len(found)} finding(s) across {len(loaded.inputs)} input(s)")
-            return loaded, found
+            return loaded, found, all_found
 
-        loaded, findings = _run_with_cat_loader(
+        loaded, findings, all_findings = _run_with_cat_loader(
             do_scan,
             initial_status=f"Preparing scan for {target}…",
             min_duration=2.4,
@@ -981,21 +1067,21 @@ def _screen_scan_path(session: _TerminalSession, state: MenuState) -> None:
             done_hint="press any key to view results",
         )
 
-        if not loaded.inputs:
+        if not loaded.inputs and not parsed['fail_on']:
             lines = [fg(WARN_COL) + f"warning: {w}" + RESET for w in loaded.warnings]
             lines.append("")
             lines.append(fg(ERR_COL) + "No readable code was found to analyse." + RESET)
+            if output_path:
+                lines.append(fg(ERR_COL) + "Report not saved: no readable inputs." + RESET)
             _scrollable_view(session, f"Scan — {target}", lambda: lines)
             return
 
         saved_notice = None
         if output_path:
-            report_text = (
-                format_json(findings, len(loaded.inputs))
-                if report_format == 1
-                else format_text(findings, len(loaded.inputs), color=False)
-            )
-            saved_notice = _save_report_file(report_text, output_path, loaded.inputs)
+            gate = _policy_gate(loaded, all_findings, parsed['fail_on'])
+            report_text = _menu_report(findings, loaded, report_format, gate)
+            saved_notice = _save_report_file(report_text, output_path, loaded.inputs,
+                                             requested_paths=paths, config_path=parsed['config_path'])
 
         _show_scan_results(
             session,
@@ -1006,6 +1092,10 @@ def _screen_scan_path(session: _TerminalSession, state: MenuState) -> None:
             min_severity=min_severity,
             initial_format=report_format,
             saved_notice=saved_notice,
+            requested_paths=paths,
+            config_path=parsed['config_path'],
+            options=parsed,
+            all_findings=all_findings,
         )
         return
 
@@ -1312,6 +1402,9 @@ def _screen_controls(session: _TerminalSession) -> None:
         "  --format          Output format: text or json",
         "  --language        Force language (python, javascript, c, php, ...)",
         "  --max-kb          Skip files larger than N kilobytes",
+        "  --config <file>   Apply an explicit JSON policy to a path scan",
+        "  --fail-on <level> Show an informational gate result",
+        "  --no-color        Disable report colors",
         "  --output <file>   Save scan report directly to a file",
         "  ls [folder]       List available folders and source files",
         "  back / q          Return to main menu",

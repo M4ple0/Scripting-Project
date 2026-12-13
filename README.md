@@ -31,6 +31,22 @@ report to a file), `--max-kb 500` (skip larger files; the default can also be se
 `SECREVIEW_MAX_BYTES` environment variable). `--version` shows the version and Python version.
 `--config policy.json` (rules only) loads the same options from a JSON file; see below.
 
+In the interactive menu's **Scan file or folder** prompt, type for example
+`samples --config policy.json --format text`. The policy is explicitly chosen
+per scan; it is never discovered automatically or applied to pasted code.
+Explicit scan flags override the policy, which overrides menu settings. The
+viewer shows the policy, effective settings, and (when `fail_on` is set) a
+PASS, FAIL, or INCOMPLETE gate based on unfiltered findings and scan/analysis
+completeness. The gate is informational: the menu's exit status is not a CI
+verdict; use the `rules` CLI for that. `--no-color` disables report colors,
+not the menu's terminal controls and artwork. Both `--output` and the viewer's
+`s` save protect requested inputs and the policy file using the same alias and
+incomplete-traversal checks as the CLI; choose a separate report path. When the
+menu gate is active, both save methods include its status and threshold in text
+or as a `policy_gate` object in JSON. With no readable inputs, gated saves record
+INCOMPLETE; without a gate, the menu visibly rejects `--output`. CLI reports
+retain their existing schema.
+
 Every text report ends with a **risk score** (findings weighted by severity: info 0, low 1,
 medium 3, high 7, critical 10) and the average per input.
 
