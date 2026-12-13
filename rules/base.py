@@ -32,6 +32,9 @@ _C_STYLE = ("//", "/*", "* ", "*/")
 for _lang in ("javascript", "c", "cpp", "java", "go"):
     COMMENT_PREFIXES[_lang] = _C_STYLE
 
+# Optional Rust type annotation between a name and "=", e.g. `KEY: &str = "..."`.
+RUST_TYPE = r"""(?::\s*&\s*(?:'static\s+)?(?:str|\[u8(?:\s*;\s*\w+)?\])\s*)?"""
+
 # A line carrying one of these markers is deliberately ignored.
 SUPPRESSION = re.compile(r"(?:nosec|noqa:\s*security|secure-review:\s*ignore)", re.I)
 
@@ -60,7 +63,7 @@ def _compile(pattern: str, flags: int):
 # Returns true when the line starts with a comment marker for that language.
 def is_comment(line: str, language: str) -> bool:
     stripped = line.strip()
-    if stripped == "*" and language in ("javascript", "c", "cpp", "java", "go", "php"):
+    if stripped == "*" and language in ("javascript", "c", "cpp", "java", "go", "php", "rust"):
         return True
     return stripped.startswith(COMMENT_PREFIXES.get(language, ("#", "//")))
 
